@@ -1,0 +1,49 @@
+{
+  "project_info": {
+    "project_number": "731234911819",
+    "firebase_url": "https://loginregister-34c03-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "loginregister-34c03",
+    "storage_bucket": "loginregister-34c03.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:731234911819:android:c657d43ff7deb7efdeafce",
+        "android_client_info": {
+          "package_name": "com.android.firebasedemo"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyClreBoPuMdnKCeMKxpYGtg5hOts1bx4O8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:731234911819:android:e0c398baa1f4db45deafce",
+        "android_client_info": {
+          "package_name": "com.moneymind.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyClreBoPuMdnKCeMKxpYGtg5hOts1bx4O8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

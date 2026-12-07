@@ -1,0 +1,21 @@
+# Sensitive credentials & local config (NEVER commit)
+backend/email_config.json
+backend/email_outbox.log
+backend/serviceAccountKey.json
+backend/moneymind_data.json
+.env
+*.env
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+.idea/

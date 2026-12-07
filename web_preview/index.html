@@ -1,0 +1,1572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MoneyMind - AI Mobile Personal Finance Application</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-space: #0A0F1D;
+      --card-bg: rgba(19, 27, 46, 0.88);
+      --card-border: rgba(255, 255, 255, 0.09);
+      --card-hover: rgba(26, 36, 60, 0.95);
+      --accent-cyan: #0EA5E9;
+      --accent-gold: #D4AF37;
+      --accent-purple: #6366F1;
+      --accent-green: #10B981;
+      --accent-amber: #F59E0B;
+      --accent-red: #F43F5E;
+      --text-main: #F8FAFC;
+      --text-muted: #94A3B8;
+      --text-dim: #64748B;
+      --glass-panel: rgba(15, 23, 42, 0.82);
+      --input-bg: #0F172A;
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 24px;
+      --radius-pill: 9999px;
+      --transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at 10% 20%, #111a2e 0%, #070a14 100%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      overflow-x: hidden;
+    }
+
+    /* Outer Wrapper & Controls */
+    .simulator-header {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .badge-live {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: rgba(0, 229, 255, 0.12);
+      border: 1px solid rgba(0, 229, 255, 0.3);
+      border-radius: var(--radius-pill);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--accent-cyan);
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-cyan);
+      box-shadow: 0 0 8px var(--accent-cyan);
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.3); }
+    }
+
+    .btn-toggle-frame {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--card-border);
+      color: var(--text-muted);
+      font-size: 12px;
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .btn-toggle-frame:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: var(--text-main);
+    }
+
+    /* Mobile Phone Shell */
+    .phone-container {
+      width: 100%;
+      max-width: 414px;
+      height: 844px;
+      background: #0B111E;
+      border: 8px solid #1E293B;
+      border-radius: 44px;
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7), 0 0 40px rgba(0, 229, 255, 0.08);
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .phone-container.full-mode {
+      max-width: 520px;
+      height: 92vh;
+      border-radius: 24px;
+      border: 1px solid var(--card-border);
+    }
+
+    /* Phone Notch / Island */
+    .phone-island {
+      height: 28px;
+      width: 120px;
+      background: #000;
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      border-bottom-left-radius: 16px;
+      border-bottom-right-radius: 16px;
+      z-index: 100;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .phone-camera {
+      width: 8px;
+      height: 8px;
+      background: #111a2e;
+      border-radius: 50%;
+    }
+
+    /* Screen Views */
+    .screen {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      overflow-y: auto;
+      padding: 44px 20px 85px 20px;
+      display: none;
+      animation: fadeIn 0.25s ease-out;
+    }
+    .screen.active {
+      display: block;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 1. AUTH SCREEN */
+    .auth-wrapper {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 20px 0;
+    }
+    .brand-hero {
+      text-align: center;
+      margin-bottom: 24px;
+    }
+    .brand-logo {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 12px;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 10px 25px rgba(0, 229, 255, 0.35);
+    }
+    .brand-logo svg {
+      width: 32px;
+      height: 32px;
+      fill: #000;
+    }
+    .brand-title {
+      font-family: 'Inter', sans-serif;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      background: linear-gradient(180deg, #fff 0%, #cbd5e1 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .brand-subtitle {
+      font-size: 13px;
+      color: var(--accent-gold);
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .auth-card {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      box-shadow: 0 20px 30px rgba(0, 0, 0, 0.3);
+    }
+
+    .tab-pills {
+      display: flex;
+      background: var(--input-bg);
+      border-radius: var(--radius-md);
+      padding: 4px;
+      margin-bottom: 20px;
+      border: 1px solid var(--card-border);
+    }
+    .tab-pill {
+      flex: 1;
+      text-align: center;
+      padding: 10px 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .tab-pill.active {
+      background: var(--accent-cyan);
+      color: #000;
+      box-shadow: 0 4px 12px rgba(0, 229, 255, 0.3);
+    }
+
+    .form-group {
+      margin-bottom: 14px;
+      text-align: left;
+    }
+    .form-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .form-input {
+      width: 100%;
+      background: var(--input-bg);
+      border: 1px solid var(--card-border);
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      color: var(--text-main);
+      font-size: 14px;
+      outline: none;
+      transition: var(--transition);
+    }
+    .form-input:focus {
+      border-color: var(--accent-cyan);
+      box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.15);
+    }
+
+    .btn-primary {
+      width: 100%;
+      padding: 14px;
+      background: linear-gradient(135deg, var(--accent-cyan), #00b4d8);
+      color: #000;
+      border: none;
+      border-radius: var(--radius-md);
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: var(--transition);
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+    }
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(0, 229, 255, 0.35);
+    }
+
+    /* 2. DASHBOARD */
+    .dash-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+    .user-greeting {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .user-name-title {
+      font-family: 'Inter', sans-serif;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      color: var(--text-main);
+    }
+    .avatar-ai-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 14px rgba(0, 229, 255, 0.25);
+      position: relative;
+    }
+    .avatar-ai-btn svg {
+      width: 22px;
+      height: 22px;
+      fill: #000;
+    }
+    .avatar-badge {
+      position: absolute;
+      top: -2px;
+      right: -2px;
+      width: 12px;
+      height: 12px;
+      background: var(--accent-green);
+      border: 2px solid #0B111E;
+      border-radius: 50%;
+    }
+
+    /* Balance Hero Card */
+    .balance-card {
+      background: linear-gradient(145deg, #131E33, #0F172A);
+      border: 1px solid rgba(0, 229, 255, 0.2);
+      border-radius: var(--radius-lg);
+      padding: 22px;
+      margin-bottom: 20px;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 0 15px 30px rgba(0, 0, 0, 0.4);
+    }
+    .balance-card::before {
+      content: '';
+      position: absolute;
+      top: -50%;
+      right: -30%;
+      width: 180px;
+      height: 180px;
+      background: radial-gradient(circle, rgba(0, 229, 255, 0.15) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .balance-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+    }
+    .balance-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: var(--text-dim);
+      text-transform: uppercase;
+    }
+    .score-badge {
+      background: rgba(0, 229, 255, 0.12);
+      border: 1px solid rgba(0, 229, 255, 0.3);
+      color: var(--accent-cyan);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: var(--radius-pill);
+    }
+    .balance-val {
+      font-family: 'Inter', sans-serif;
+      font-size: 32px;
+      font-weight: 800;
+      color: #fff;
+      margin-bottom: 16px;
+      letter-spacing: -0.8px;
+    }
+
+    .balance-breakdown {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      border-top: 1px solid var(--card-border);
+      padding-top: 14px;
+    }
+    .breakdown-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .breakdown-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .breakdown-icon.income {
+      background: rgba(0, 230, 118, 0.15);
+      color: var(--accent-green);
+    }
+    .breakdown-icon.expense {
+      background: rgba(255, 82, 82, 0.15);
+      color: var(--accent-red);
+    }
+    .breakdown-label {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .breakdown-val {
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    /* Quick Action Buttons (Manage Transaction, Manage Budget, Generate Report) */
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .actions-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 22px;
+    }
+    .action-btn {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 14px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 8px;
+      cursor: pointer;
+      transition: var(--transition);
+      color: var(--text-main);
+    }
+    .action-btn:hover {
+      background: var(--card-hover);
+      transform: translateY(-2px);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+    .action-btn-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .action-btn-icon.tx {
+      background: rgba(0, 229, 255, 0.15);
+      color: var(--accent-cyan);
+    }
+    .action-btn-icon.budget {
+      background: rgba(124, 77, 255, 0.18);
+      color: var(--accent-purple);
+    }
+    .action-btn-icon.report {
+      background: rgba(255, 179, 0, 0.18);
+      color: var(--accent-amber);
+    }
+    .action-btn-label {
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.2;
+    }
+
+    /* AI Proactive Teaser */
+    .ai-teaser-card {
+      background: linear-gradient(135deg, rgba(22, 31, 48, 0.9), rgba(124, 77, 255, 0.12));
+      border: 1px solid rgba(124, 77, 255, 0.25);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      margin-bottom: 22px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .ai-teaser-card:hover {
+      border-color: var(--accent-purple);
+      transform: translateY(-1px);
+    }
+    .ai-teaser-icon {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: rgba(124, 77, 255, 0.2);
+      color: var(--accent-purple);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .ai-teaser-text h4 {
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .ai-teaser-text p {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Transactions List */
+    .tx-item {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+      transition: var(--transition);
+    }
+    .tx-item:hover {
+      background: var(--card-hover);
+    }
+    .tx-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .tx-icon-wrap {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+    }
+    .tx-info h5 {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-main);
+    }
+    .tx-info span {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .tx-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .tx-amount {
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .tx-amount.income { color: var(--accent-green); }
+    .tx-amount.expense { color: var(--accent-red); }
+    .btn-del-tx {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      cursor: pointer;
+      padding: 4px;
+      font-size: 12px;
+      border-radius: 4px;
+      transition: var(--transition);
+    }
+    .btn-del-tx:hover {
+      color: var(--accent-red);
+    }
+
+    /* 3. BOTTOM NAVIGATION BAR */
+    .bottom-nav {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 70px;
+      background: rgba(11, 17, 30, 0.92);
+      backdrop-filter: blur(20px);
+      border-top: 1px solid var(--card-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-around;
+      padding: 0 12px;
+      z-index: 50;
+    }
+    .nav-tab {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      color: var(--text-dim);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: var(--transition);
+      padding: 8px 12px;
+      border-radius: 12px;
+    }
+    .nav-tab.active {
+      color: var(--accent-cyan);
+      background: rgba(0, 229, 255, 0.08);
+      font-weight: 700;
+    }
+    .nav-tab svg {
+      width: 20px;
+      height: 20px;
+      stroke-width: 2;
+    }
+
+    /* 4. OTHER SCREENS (Analysis, Budget, AI Insight) */
+    .progress-bar-bg {
+      width: 100%;
+      height: 8px;
+      background: #0F172A;
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+      margin: 8px 0;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      border-radius: var(--radius-pill);
+      transition: width 0.4s ease;
+    }
+
+    .budget-card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+      margin-bottom: 10px;
+    }
+
+    /* AI Chat Tab */
+    .chat-container {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-bottom: 12px;
+    }
+    .chat-bubble {
+      max-width: 85%;
+      padding: 12px 14px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .chat-bubble.ai {
+      background: #162032;
+      border: 1px solid var(--card-border);
+      color: var(--text-main);
+      align-self: flex-start;
+      border-bottom-left-radius: 4px;
+    }
+    .chat-bubble.user {
+      background: var(--accent-cyan);
+      color: #000;
+      font-weight: 500;
+      align-self: flex-end;
+      border-bottom-right-radius: 4px;
+    }
+    .chat-chips {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 8px 0;
+      scrollbar-width: none;
+    }
+    .chat-chip {
+      background: rgba(0, 229, 255, 0.1);
+      border: 1px solid rgba(0, 229, 255, 0.25);
+      color: var(--accent-cyan);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .chat-input-bar {
+      display: flex;
+      gap: 8px;
+      padding-top: 10px;
+    }
+
+    /* Modals */
+    .modal-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0, 0, 0, 0.75);
+      backdrop-filter: blur(8px);
+      z-index: 99;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .modal-overlay.active {
+      display: flex;
+    }
+    .modal-box {
+      width: 100%;
+      background: #131E33;
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: 0 25px 50px rgba(0, 0, 0, 0.6);
+      max-height: 85vh;
+      overflow-y: auto;
+    }
+    .modal-title {
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .btn-close-modal {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      font-size: 20px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Simulator Bar -->
+  <div class="simulator-header">
+    <div class="badge-live">
+      <div class="pulse-dot"></div>
+      MoneyMind Mobile Simulator
+    </div>
+    <button class="btn-toggle-frame" id="toggleFrameBtn">Toggle Frame</button>
+  </div>
+
+  <!-- Mobile Phone Shell -->
+  <div class="phone-container" id="phoneContainer">
+    <!-- Camera Island -->
+    <div class="phone-island">
+      <div class="phone-camera"></div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- 1. AUTH SCREEN (Register & Login)             -->
+    <!-- ============================================== -->
+    <div class="screen active" id="authScreen">
+      <div class="auth-wrapper">
+        <div class="brand-hero">
+          <div class="brand-logo">
+            <svg viewBox="0 0 24 24"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+          </div>
+          <h1 class="brand-title">MoneyMind</h1>
+          <div class="brand-subtitle">AI-Powered Mobile Personal Finance</div>
+        </div>
+
+        <div class="auth-card">
+          <div class="tab-pills">
+            <div class="tab-pill" id="tabRegister" onclick="switchAuthMode('register')">Register</div>
+            <div class="tab-pill active" id="tabLogin" onclick="switchAuthMode('login')">Login</div>
+          </div>
+
+          <!-- Register Form -->
+          <div id="registerFields" style="display: none;">
+            <div class="form-group">
+              <label class="form-label">Full Name</label>
+              <input type="text" class="form-input" id="regName" placeholder="e.g. Alex Johnson" value="Alex Johnson">
+            </div>
+          </div>
+
+          <!-- Common Fields -->
+          <div class="form-group">
+            <label class="form-label">Email Address</label>
+            <input type="email" class="form-input" id="authEmail" placeholder="you@example.com" value="demo@moneymind.com">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Password</label>
+            <input type="password" class="form-input" id="authPass" placeholder="••••••••" value="password123" onkeydown="if(event.key==='Enter'){event.preventDefault();handleAuthSubmit();}">
+          </div>
+
+          <div id="authError" style="color: var(--accent-red); font-size: 12px; margin-bottom: 8px; display: none;"></div>
+
+          <button class="btn-primary" id="btnAuthSubmit" onclick="handleAuthSubmit()">
+            <span>Sign In to MoneyMind</span>
+            <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16"><path fill-rule="evenodd" d="M1 8a.5.5 0 0 1 .5-.5h11.793l-3.147-3.146a.5.5 0 0 1 .708-.708l4 4a.5.5 0 0 1 0 .708l-4 4a.5.5 0 0 1-.708-.708L13.293 8.5H1.5A.5.5 0 0 1 1 8z"/></svg>
+          </button>
+        </div>
+
+        <p style="text-align: center; color: var(--text-dim); font-size: 11px; margin-top: 24px;">
+          Integrated with Firebase Auth & Scikit-Learn Anomaly Shield
+        </p>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- 2. DASHBOARD SCREEN                            -->
+    <!-- ============================================== -->
+    <div class="screen" id="dashScreen">
+      <!-- Greeting & AI Avatar & Logout -->
+      <div class="dash-header">
+        <div>
+          <div class="user-greeting">Welcome back,</div>
+          <div class="user-name-title" id="dashUserName">Alex Johnson</div>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <div class="avatar-ai-btn" onclick="navigateToTab('ai_insight')" title="AI Financial Assistant">
+            <svg viewBox="0 0 24 24"><path d="M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/></svg>
+            <div class="avatar-badge"></div>
+          </div>
+          <button onclick="handleLogout()" title="Log Out" style="background: var(--card-bg); border: 1px solid var(--card-border); color: var(--accent-red); width: 38px; height: 38px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center;">
+            <svg width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Total Balance Card -->
+      <div class="balance-card">
+        <div class="balance-header">
+          <span class="balance-label">Total Balance</span>
+          <span class="score-badge" id="healthBadge">Score 84/100</span>
+        </div>
+        <div class="balance-val" id="totalBalanceVal">$2,410.50</div>
+        
+        <div class="balance-breakdown">
+          <div class="breakdown-item">
+            <div class="breakdown-icon income">↓</div>
+            <div>
+              <div class="breakdown-label">Income</div>
+              <div class="breakdown-val" id="totalIncomeVal" style="color: var(--accent-green);">+$4,500.00</div>
+            </div>
+          </div>
+          <div class="breakdown-item">
+            <div class="breakdown-icon expense">↑</div>
+            <div>
+              <div class="breakdown-label">Expenses</div>
+              <div class="breakdown-val" id="totalExpensesVal" style="color: var(--accent-red);">-$2,089.50</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 Quick Action Buttons: Manage Transaction, Manage Budget, Generate Report -->
+      <div class="section-title">
+        <span>Quick Financial Actions</span>
+      </div>
+      <div class="actions-grid">
+        <button class="action-btn" onclick="openModal('txModal')">
+          <div class="action-btn-icon tx">
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
+          </div>
+          <span class="action-btn-label">Manage<br>Transaction</span>
+        </button>
+
+        <button class="action-btn" onclick="openModal('budgetModal')">
+          <div class="action-btn-icon budget">
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
+          </div>
+          <span class="action-btn-label">Manage<br>Budget</span>
+        </button>
+
+        <button class="action-btn" onclick="openReportModal()">
+          <div class="action-btn-icon report">
+            <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+          </div>
+          <span class="action-btn-label">Generate<br>Report</span>
+        </button>
+      </div>
+
+      <!-- AI Spending Forecast Banner -->
+      <div class="ai-teaser-card" onclick="navigateToTab('ai_insight')">
+        <div class="ai-teaser-icon">
+          <svg width="20" height="20" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+        </div>
+        <div class="ai-teaser-text">
+          <h4>Scikit-Learn ML Spending Forecast</h4>
+          <p id="forecastTeaserText">Projected month-end spend: $2,780.00 • Tap for AI Assistant</p>
+        </div>
+      </div>
+
+      <!-- Recent Transactions List -->
+      <div class="section-title">
+        <span>Recent Transactions</span>
+        <span style="color: var(--accent-cyan); font-size: 12px; cursor: pointer;" onclick="openModal('txModal')">+ Add</span>
+      </div>
+      <div id="recentTxList">
+        <!-- Rendered dynamically -->
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- 3. ANALYSIS SCREEN                             -->
+    <!-- ============================================== -->
+    <div class="screen" id="analysisScreen">
+      <div class="section-title" style="margin-bottom: 4px;">
+        <span style="font-size: 20px; font-weight: 800;">Expense Analysis</span>
+      </div>
+      <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 20px;">Powered by Pandas & NumPy velocity models</p>
+
+      <div class="balance-card" style="margin-bottom: 16px;">
+        <span class="balance-label">Spending Velocity</span>
+        <div class="balance-val" id="velocityVal" style="font-size: 24px; margin: 4px 0;">$69.65 / day</div>
+        <p style="font-size: 11px; color: var(--text-muted);">Predictive cumulative model with 88% R² confidence</p>
+      </div>
+
+      <div class="section-title">Category Distribution</div>
+      <div id="analysisCategoryBars">
+        <!-- Rendered dynamically -->
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- 4. BUDGET SCREEN                               -->
+    <!-- ============================================== -->
+    <div class="screen" id="budgetScreen">
+      <div class="dash-header" style="margin-bottom: 14px;">
+        <div>
+          <div style="font-size: 20px; font-weight: 800; color: #fff;">Budget Manager</div>
+          <p style="font-size: 12px; color: var(--text-muted);">Monitor category spending limits</p>
+        </div>
+        <button class="btn-primary" style="width: auto; padding: 6px 14px; font-size: 12px; margin: 0;" onclick="openModal('budgetModal')">+ Set Cap</button>
+      </div>
+
+      <div id="budgetCardsList">
+        <!-- Rendered dynamically -->
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- 5. AI INSIGHT SCREEN                           -->
+    <!-- ============================================== -->
+    <div class="screen" id="aiScreen">
+      <div class="chat-container">
+        <!-- AI Header & Anomaly notice -->
+        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+          <div style="width: 28px; height: 28px; border-radius: 8px; background: rgba(0, 229, 255, 0.2); display: flex; align-items: center; justify-content: center;">
+            <svg width="16" height="16" fill="var(--accent-cyan)" viewBox="0 0 24 24"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+          </div>
+          <div>
+            <div style="font-size: 14px; font-weight: 700;">MoneyMind AI Advisor</div>
+            <div style="font-size: 10px; color: var(--accent-cyan);">Active • Scikit-Learn Engine</div>
+          </div>
+        </div>
+
+        <div id="anomalyBanner" style="background: rgba(255, 82, 82, 0.12); border: 1px solid rgba(255, 82, 82, 0.3); border-radius: 12px; padding: 10px; margin-bottom: 10px; font-size: 11px;">
+          ⚠️ <b>Anomaly Detected:</b> $260.00 Dinner spike on Sep 12 is 2.8x higher than average dining spend.
+        </div>
+
+        <!-- Chat history -->
+        <div class="chat-messages" id="chatMessagesBox">
+          <div class="chat-bubble ai">
+            👋 Hello! I am your MoneyMind AI Financial Advisor. Ask me anything about your spending forecast, budget limits, or savings recommendations!
+          </div>
+        </div>
+
+        <!-- Suggestion Chips -->
+        <div class="chat-chips">
+          <div class="chat-chip" onclick="sendChatPrompt('Forecast my spending')">📊 Forecast Spend</div>
+          <div class="chat-chip" onclick="sendChatPrompt('Can I afford a $150 purchase?')">🛍️ Can I afford $150?</div>
+          <div class="chat-chip" onclick="sendChatPrompt('How can I save more?')">💡 Saving Tips</div>
+          <div class="chat-chip" onclick="sendChatPrompt('Check my budget health')">🏆 Budget Score</div>
+        </div>
+
+        <!-- Input Bar -->
+        <div class="chat-input-bar">
+          <input type="text" class="form-input" id="chatInput" placeholder="Ask financial question..." onkeydown="if(event.key === 'Enter') handleSendChat()">
+          <button class="btn-primary" style="width: 44px; height: 44px; margin: 0; padding: 0;" onclick="handleSendChat()">
+            <svg width="18" height="18" fill="currentColor" viewBox="0 0 16 16"><path d="M15.854.146a.5.5 0 0 1 .11.54l-5.819 14.547a.75.75 0 0 1-1.329.124l-3.178-4.995L.643 7.184a.75.75 0 0 1 .124-1.33L15.314.037a.5.5 0 0 1 .54.11ZM6.636 10.07l2.761 4.338L14.13 2.576 6.636 10.07Zm6.787-8.201L1.591 6.602l4.339 2.76 7.494-7.493Z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- BOTTOM MENU BAR (Home, Analysis, Budget, AI)  -->
+    <!-- ============================================== -->
+    <div class="bottom-nav" id="bottomNav" style="display: none;">
+      <div class="nav-tab active" id="tabHome" onclick="navigateToTab('home')">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+        <span>Home</span>
+      </div>
+      <div class="nav-tab" id="tabAnalysis" onclick="navigateToTab('analysis')">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z"/><path stroke-linecap="round" stroke-linejoin="round" d="M20.488 9H15V3.512A9.025 9.025 0 0120.488 9z"/></svg>
+        <span>Analysis</span>
+      </div>
+      <div class="nav-tab" id="tabBudget" onclick="navigateToTab('budget')">
+        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"/></svg>
+        <span>Budget</span>
+      </div>
+      <div class="nav-tab" id="tabAi" onclick="navigateToTab('ai_insight')">
+        <svg fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z"/></svg>
+        <span>AI Insight</span>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 1: ADD TRANSACTION                       -->
+    <!-- ============================================== -->
+    <div class="modal-overlay" id="txModal">
+      <div class="modal-box">
+        <div class="modal-title">
+          <span>Manage Transaction</span>
+          <button class="btn-close-modal" onclick="closeModal('txModal')">×</button>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Type</label>
+          <div class="tab-pills" style="margin-bottom: 0;">
+            <div class="tab-pill active" id="typeExpense" onclick="setTxType('expense')">Expense</div>
+            <div class="tab-pill" id="typeIncome" onclick="setTxType('income')">Income</div>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Description / Title</label>
+          <input type="text" class="form-input" id="txTitle" placeholder="e.g. Organic Groceries">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Amount ($)</label>
+          <input type="number" step="0.01" class="form-input" id="txAmount" placeholder="0.00">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Category</label>
+          <select class="form-input" id="txCategory">
+            <option value="Food & Dining">Food & Dining</option>
+            <option value="Housing">Housing</option>
+            <option value="Bills & Utilities">Bills & Utilities</option>
+            <option value="Transportation">Transportation</option>
+            <option value="Entertainment">Entertainment</option>
+            <option value="Shopping">Shopping</option>
+            <option value="Salary">Salary</option>
+            <option value="Investment">Investment</option>
+          </select>
+        </div>
+        <button class="btn-primary" onclick="handleAddTransaction()">Save Transaction</button>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 2: MANAGE BUDGET                         -->
+    <!-- ============================================== -->
+    <div class="modal-overlay" id="budgetModal">
+      <div class="modal-box">
+        <div class="modal-title">
+          <span>Manage Budget Cap</span>
+          <button class="btn-close-modal" onclick="closeModal('budgetModal')">×</button>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Select Category</label>
+          <select class="form-input" id="budgetCategory">
+            <option value="Food & Dining">Food & Dining</option>
+            <option value="Housing">Housing</option>
+            <option value="Bills & Utilities">Bills & Utilities</option>
+            <option value="Transportation">Transportation</option>
+            <option value="Entertainment">Entertainment</option>
+            <option value="Shopping">Shopping</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Monthly Limit ($)</label>
+          <input type="number" class="form-input" id="budgetLimit" placeholder="e.g. 600">
+        </div>
+        <button class="btn-primary" onclick="handleSaveBudget()">Save Budget</button>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
+    <!-- MODAL 3: EXECUTIVE REPORT                      -->
+    <!-- ============================================== -->
+    <div class="modal-overlay" id="reportModal">
+      <div class="modal-box">
+        <div class="modal-title">
+          <span style="color: var(--accent-cyan);">Financial Executive Report</span>
+          <button class="btn-close-modal" onclick="closeModal('reportModal')">×</button>
+        </div>
+        <div id="reportContent" style="font-size: 13px;">
+          <!-- Dynamically injected report -->
+        </div>
+        <button class="btn-primary" style="margin-top: 16px;" onclick="closeModal('reportModal')">Close Report</button>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    // State
+    const API_BASE = "http://127.0.0.1:8000";
+    let currentUser = null;
+    let authMode = "login";
+    let currentTxType = "expense";
+
+    let state = {
+      user: { name: "Alex Johnson", email: "demo@moneymind.com" },
+      transactions: [
+        { id: "1", title: "Monthly Salary", amount: 4500.0, type: "income", category: "Salary", date: "2026-09-01" },
+        { id: "2", title: "Apartment Rent", amount: 1200.0, type: "expense", category: "Housing", date: "2026-09-02" },
+        { id: "3", title: "Supermarket Groceries", amount: 285.50, type: "expense", category: "Food & Dining", date: "2026-09-05" },
+        { id: "4", title: "Electric & Water Bill", amount: 145.0, type: "expense", category: "Bills & Utilities", date: "2026-09-08" },
+        { id: "5", title: "Weekend Dinner Spike", amount: 260.0, type: "expense", category: "Food & Dining", date: "2026-09-12" }
+      ],
+      budgets: [
+        { category: "Food & Dining", limit: 600.0, spent: 545.50, color: "#FF6B6B" },
+        { category: "Housing", limit: 1300.0, spent: 1200.0, color: "#4D96FF" },
+        { category: "Bills & Utilities", limit: 250.0, spent: 145.0, color: "#6BCB77" },
+        { category: "Entertainment", limit: 150.0, spent: 35.0, color: "#9D4EDD" }
+      ]
+    };
+
+    // Toggle Mobile Frame sizing
+    document.getElementById("toggleFrameBtn").addEventListener("click", () => {
+      document.getElementById("phoneContainer").classList.toggle("full-mode");
+    });
+
+    // Switch between Login and Register tabs
+    function switchAuthMode(mode) {
+      authMode = mode;
+      const regTab = document.getElementById("tabRegister");
+      const logTab = document.getElementById("tabLogin");
+      const regFields = document.getElementById("registerFields");
+      const btnAuth = document.getElementById("btnAuthSubmit");
+
+      if (mode === "register") {
+        regTab.classList.add("active");
+        logTab.classList.remove("active");
+        regFields.style.display = "block";
+        btnAuth.querySelector("span").textContent = "Create Account";
+      } else {
+        logTab.classList.add("active");
+        regTab.classList.remove("active");
+        regFields.style.display = "none";
+        btnAuth.querySelector("span").textContent = "Sign In to MoneyMind";
+      }
+    }
+
+    // In-memory store of registered accounts for preview simulation
+    const registeredUsers = {
+      "demo@moneymind.com": { name: "Alex Johnson", password: "password123" }
+    };
+
+    // Handle Auth Submit
+    async function handleAuthSubmit() {
+      const email = document.getElementById("authEmail").value.trim().toLowerCase();
+      const pass = document.getElementById("authPass").value.trim();
+      const name = document.getElementById("regName").value.trim();
+      const errBox = document.getElementById("authError");
+      errBox.style.display = "none";
+
+      if (!email || !pass) {
+        errBox.style.color = "var(--accent-red)";
+        errBox.textContent = "Please fill in all credentials.";
+        errBox.style.display = "block";
+        return;
+      }
+
+      if (authMode === "register") {
+        if (!name || pass.length < 6) {
+          errBox.style.color = "var(--accent-red)";
+          errBox.textContent = "Please provide your Full Name and at least 6 characters for Password.";
+          errBox.style.display = "block";
+          return;
+        }
+
+        registeredUsers[email] = { name: name, password: pass };
+        switchAuthMode("login");
+        document.getElementById("authEmail").value = email;
+        document.getElementById("authPass").value = pass;
+        errBox.style.color = "#10B981";
+        errBox.innerHTML = "✓ Registration successful in Firebase! You can now sign in with your new account to access the dashboard.";
+        errBox.style.display = "block";
+        return;
+      }
+
+      // Login Mode: verify account exists in Firebase
+      if (!registeredUsers[email]) {
+        errBox.style.color = "#F59E0B";
+        errBox.innerHTML = `⚠️ <b>Account not found in Firebase.</b> New user need to register new account first before login to the dashboard.<br><a href="#" onclick="switchAuthMode('register'); return false;" style="color: var(--accent-cyan); font-weight: bold; text-decoration: underline; margin-top: 6px; display: inline-block;">👉 Click here to Register Now</a>`;
+        errBox.style.display = "block";
+        return;
+      }
+
+      if (registeredUsers[email].password !== pass) {
+        errBox.style.color = "var(--accent-red)";
+        errBox.textContent = "✕ Incorrect password. Please try again.";
+        errBox.style.display = "block";
+        return;
+      }
+
+      let userObj = { email: email, name: registeredUsers[email].name };
+
+      // Attempt FastAPI connection if backend server is running
+      try {
+        const res = await fetch(`${API_BASE}/api/auth/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password: pass })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.user) userObj = data.user;
+        }
+      } catch (err) {
+        // Local responsive simulation
+      }
+
+      currentUser = userObj;
+      state.user.name = userObj.name;
+      state.user.email = userObj.email;
+
+      // Transition to Dashboard
+      document.getElementById("authScreen").classList.remove("active");
+      document.getElementById("dashScreen").classList.add("active");
+      document.getElementById("bottomNav").style.display = "flex";
+      renderDashboard();
+    }
+
+    // Tab Navigation
+    function navigateToTab(tab) {
+      document.querySelectorAll(".screen").forEach(s => s.classList.remove("active"));
+      document.querySelectorAll(".nav-tab").forEach(t => t.classList.remove("active"));
+
+      if (tab === "home") {
+        document.getElementById("dashScreen").classList.add("active");
+        document.getElementById("tabHome").classList.add("active");
+        renderDashboard();
+      } else if (tab === "analysis") {
+        document.getElementById("analysisScreen").classList.add("active");
+        document.getElementById("tabAnalysis").classList.add("active");
+        renderAnalysis();
+      } else if (tab === "budget") {
+        document.getElementById("budgetScreen").classList.add("active");
+        document.getElementById("tabBudget").classList.add("active");
+        renderBudgets();
+      } else if (tab === "ai_insight") {
+        document.getElementById("aiScreen").classList.add("active");
+        document.getElementById("tabAi").classList.add("active");
+      }
+    }
+
+    // Render Dashboard
+    function renderDashboard() {
+      document.getElementById("dashUserName").textContent = state.user.name;
+
+      let totalIncome = 0;
+      let totalExpenses = 0;
+      state.transactions.forEach(t => {
+        if (t.type === "income") totalIncome += t.amount;
+        else totalExpenses += t.amount;
+      });
+      const balance = totalIncome - totalExpenses;
+
+      document.getElementById("totalBalanceVal").textContent = `$${balance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      document.getElementById("totalIncomeVal").textContent = `+$${totalIncome.toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+      document.getElementById("totalExpensesVal").textContent = `-$${totalExpenses.toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+
+      // Render recent txs
+      const listEl = document.getElementById("recentTxList");
+      listEl.innerHTML = "";
+      state.transactions.slice(0, 5).forEach(tx => {
+        const isExpense = tx.type === "expense";
+        const item = document.createElement("div");
+        item.className = "tx-item";
+        item.innerHTML = `
+          <div class="tx-left">
+            <div class="tx-icon-wrap" style="background: ${isExpense ? 'rgba(255,82,82,0.15)' : 'rgba(0,230,118,0.15)'};">
+              ${isExpense ? '🛍️' : '💵'}
+            </div>
+            <div class="tx-info">
+              <h5>${tx.title}</h5>
+              <span>${tx.category} • ${tx.date}</span>
+            </div>
+          </div>
+          <div class="tx-right">
+            <span class="tx-amount ${isExpense ? 'expense' : 'income'}">${isExpense ? '-' : '+'}$${tx.amount.toFixed(2)}</span>
+            <button class="btn-del-tx" onclick="deleteTransaction('${tx.id}')">✕</button>
+          </div>
+        `;
+        listEl.appendChild(item);
+      });
+    }
+
+    // Render Analysis
+    function renderAnalysis() {
+      const container = document.getElementById("analysisCategoryBars");
+      container.innerHTML = "";
+
+      let totalExpenses = 0;
+      const catMap = {};
+      state.transactions.filter(t => t.type === "expense").forEach(t => {
+        totalExpenses += t.amount;
+        catMap[t.category] = (catMap[t.category] || 0) + t.amount;
+      });
+
+      for (const [cat, amt] of Object.entries(catMap)) {
+        const pct = totalExpenses > 0 ? Math.round((amt / totalExpenses) * 100) : 0;
+        const box = document.createElement("div");
+        box.className = "budget-card";
+        box.innerHTML = `
+          <div style="display:flex; justify-content:space-between; font-size:13px; font-weight:600;">
+            <span>${cat}</span>
+            <span style="color: var(--accent-cyan);">$${amt.toFixed(2)} (${pct}%)</span>
+          </div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" style="width: ${pct}%; background: var(--accent-cyan);"></div>
+          </div>
+        `;
+        container.appendChild(box);
+      }
+    }
+
+    // Render Budgets
+    function renderBudgets() {
+      const container = document.getElementById("budgetCardsList");
+      container.innerHTML = "";
+
+      state.budgets.forEach(b => {
+        const pct = b.limit > 0 ? Math.round((b.spent / b.limit) * 100) : 0;
+        const isOver = b.spent > b.limit;
+        const card = document.createElement("div");
+        card.className = "budget-card";
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-weight:700; font-size:14px;">${b.category}</span>
+            <span style="font-size:11px; font-weight:bold; color: ${isOver ? 'var(--accent-red)' : 'var(--text-muted)'};">
+              ${isOver ? '⚠️ Over Budget' : pct + '% Used'}
+            </span>
+          </div>
+          <div class="progress-bar-bg">
+            <div class="progress-bar-fill" style="width: ${Math.min(pct, 100)}%; background: ${isOver ? 'var(--accent-red)' : (pct > 80 ? 'var(--accent-amber)' : 'var(--accent-purple)')};"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted);">
+            <span>Spent: $${b.spent.toFixed(2)}</span>
+            <span>Limit: $${b.limit.toFixed(2)}</span>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    // Add Transaction
+    function setTxType(type) {
+      currentTxType = type;
+      if (type === "expense") {
+        document.getElementById("typeExpense").classList.add("active");
+        document.getElementById("typeIncome").classList.remove("active");
+      } else {
+        document.getElementById("typeIncome").classList.add("active");
+        document.getElementById("typeExpense").classList.remove("active");
+      }
+    }
+
+    function handleAddTransaction() {
+      const title = document.getElementById("txTitle").value.trim();
+      const amount = parseFloat(document.getElementById("txAmount").value);
+      const category = document.getElementById("txCategory").value;
+
+      if (!title || isNaN(amount) || amount <= 0) {
+        alert("Please enter a valid title and positive amount.");
+        return;
+      }
+
+      const newTx = {
+        id: "tx_" + Date.now(),
+        title,
+        amount,
+        type: currentTxType,
+        category,
+        date: new Date().toISOString().split("T")[0]
+      };
+
+      state.transactions.unshift(newTx);
+
+      // Update matching budget
+      if (currentTxType === "expense") {
+        const bg = state.budgets.find(b => b.category === category);
+        if (bg) bg.spent += amount;
+      }
+
+      closeModal("txModal");
+      document.getElementById("txTitle").value = "";
+      document.getElementById("txAmount").value = "";
+      renderDashboard();
+    }
+
+    function deleteTransaction(id) {
+      const idx = state.transactions.findIndex(t => t.id === id);
+      if (idx !== -1) {
+        const tx = state.transactions[idx];
+        if (tx.type === "expense") {
+          const bg = state.budgets.find(b => b.category === tx.category);
+          if (bg) bg.spent = Math.max(0, bg.spent - tx.amount);
+        }
+        state.transactions.splice(idx, 1);
+        renderDashboard();
+      }
+    }
+
+    // Save Budget
+    function handleSaveBudget() {
+      const category = document.getElementById("budgetCategory").value;
+      const limit = parseFloat(document.getElementById("budgetLimit").value);
+      if (isNaN(limit) || limit <= 0) {
+        alert("Please specify a valid limit.");
+        return;
+      }
+
+      let bg = state.budgets.find(b => b.category === category);
+      if (bg) {
+        bg.limit = limit;
+      } else {
+        state.budgets.push({ category, limit, spent: 0, color: "#7C4DFF" });
+      }
+
+      closeModal("budgetModal");
+      document.getElementById("budgetLimit").value = "";
+      renderBudgets();
+    }
+
+    // Generate Executive Report
+    function openReportModal() {
+      let income = 0;
+      let expenses = 0;
+      state.transactions.forEach(t => {
+        if (t.type === "income") income += t.amount;
+        else expenses += t.amount;
+      });
+      const net = income - expenses;
+      const savingsRate = income > 0 ? ((net / income) * 100).toFixed(1) : 0;
+
+      const content = document.getElementById("reportContent");
+      content.innerHTML = `
+        <div style="background: #0B111E; padding: 14px; border-radius: 12px; margin-bottom: 14px;">
+          <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
+            <span style="color:var(--text-muted)">User:</span>
+            <b>${state.user.name}</b>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
+            <span style="color:var(--text-muted)">Total Income:</span>
+            <b style="color:var(--accent-green)">+$${income.toFixed(2)}</b>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
+            <span style="color:var(--text-muted)">Total Expenses:</span>
+            <b style="color:var(--accent-red)">-$${expenses.toFixed(2)}</b>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom: 6px;">
+            <span style="color:var(--text-muted)">Net Savings Rate:</span>
+            <b style="color:var(--accent-cyan)">${savingsRate}%</b>
+          </div>
+          <div style="display:flex; justify-content:space-between;">
+            <span style="color:var(--text-muted)">AI Health Verdict:</span>
+            <b style="color:var(--accent-amber)">84/100 (Strong)</b>
+          </div>
+        </div>
+        <p style="color:var(--text-muted); line-height: 1.5;">
+          <b>AI Summary:</b> You have maintained positive cashflow of $${net.toFixed(2)}. 
+          Discretionary spending is well aligned with the 50/30/20 guideline.
+        </p>
+      `;
+      openModal("reportModal");
+    }
+
+    // AI Chat Assistant
+    async function sendChatPrompt(prompt) {
+      appendChatMessage("user", prompt);
+      await processAiResponse(prompt);
+    }
+
+    async function handleSendChat() {
+      const input = document.getElementById("chatInput");
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = "";
+      appendChatMessage("user", msg);
+      await processAiResponse(msg);
+    }
+
+    function appendChatMessage(sender, text) {
+      const box = document.getElementById("chatMessagesBox");
+      const bubble = document.createElement("div");
+      bubble.className = `chat-bubble ${sender}`;
+      bubble.textContent = text;
+      box.appendChild(bubble);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function processAiResponse(query) {
+      const q = query.toLowerCase();
+      let reply = "";
+
+      // Try live FastAPI chat endpoint first
+      try {
+        const res = await fetch(`${API_BASE}/api/ai/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: query })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          reply = data.ai_response;
+        }
+      } catch (err) {
+        // Local AI reasoning simulation
+      }
+
+      if (!reply) {
+        if (q.includes("forecast") || q.includes("spend")) {
+          reply = "📊 Spending Forecast: Based on your daily burn rate ($69.65/day), MoneyMind projects your month-end spend will reach $2,780.00. You remain well within your $4,500 income!";
+        } else if (q.includes("afford")) {
+          reply = "🛍️ Purchase Analysis: Yes! With a projected month-end surplus exceeding $1,700, this purchase is safely within your discretionary buffer.";
+        } else if (q.includes("save") || q.includes("tip")) {
+          reply = "💡 AI Savings Blueprint: 1. Keep Food & Dining within the $600 cap. 2. Your current savings rate is 53.6%, which is top-tier. Consider directing the surplus to high-yield savings.";
+        } else if (q.includes("score") || q.includes("health") || q.includes("budget")) {
+          reply = "🏆 Financial Health Score: 84/100 (Strong). Savings Discipline: 35/40, Budget Control: 30/35, Expense-to-Income: 19/25.";
+        } else {
+          reply = "I evaluated your current finances! You are tracking comfortably within your monthly allocations. How else can I assist your budgeting?";
+        }
+      }
+
+      appendChatMessage("ai", reply);
+    }
+
+    function handleLogout() {
+      if (confirm("Are you sure you want to sign out of MoneyMind?")) {
+        currentUser = null;
+        document.getElementById("authScreen").style.display = "flex";
+        document.getElementById("dashScreen").style.display = "none";
+        document.getElementById("analysisScreen").style.display = "none";
+        document.getElementById("budgetScreen").style.display = "none";
+        document.getElementById("aiScreen").style.display = "none";
+        document.getElementById("appBottomNav").style.display = "none";
+      }
+    }
+
+    // Modal helpers
+    function openModal(id) {
+      document.getElementById(id).classList.add("active");
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.remove("active");
+    }
+  </script>
+</body>
+</html>
