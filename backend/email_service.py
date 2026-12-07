@@ -16,7 +16,8 @@ from typing import Any, Dict, Optional
 
 CONFIG_FILE = os.path.join(os.path.dirname(__file__), "email_config.json")
 OUTBOX_LOG_FILE = os.path.join(os.path.dirname(__file__), "email_outbox.log")
-LOGO_FILE = os.path.normpath(
+LOCAL_LOGO_FILE = os.path.join(os.path.dirname(__file__), "app_logo_emblem.png")
+ANDROID_LOGO_FILE = os.path.normpath(
     os.path.join(
         os.path.dirname(__file__),
         "..",
@@ -29,6 +30,7 @@ LOGO_FILE = os.path.normpath(
         "app_logo_emblem.png",
     )
 )
+LOGO_FILE = LOCAL_LOGO_FILE if os.path.exists(LOCAL_LOGO_FILE) else ANDROID_LOGO_FILE
 
 
 class EmailNotificationService:
