@@ -476,7 +476,7 @@ private fun BackendUrlDialog(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Paste your deployed cloud URL (e.g. https://moneymind-backend.onrender.com) to send emails & AI chat without a USB cable.",
+                    text = "Paste your deployed cloud URL (e.g. https://moneymind-production-51efb14b.up.railway.app) to send emails & AI chat without a USB cable.",
                     fontSize = 12.sp,
                     color = TextSecondary,
                     lineHeight = 17.sp
@@ -496,10 +496,22 @@ private fun BackendUrlDialog(
                     )
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                TextButton(
-                    onClick = { urlInput = RetrofitClient.DEFAULT_LOCAL_URL }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Reset to USB Local (127.0.0.1:8000)", color = AccentTeal, fontSize = 12.sp)
+                    TextButton(
+                        onClick = { urlInput = RetrofitClient.DEFAULT_CLOUD_URL },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Use Cloud (Railway)", color = GoldLight, fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = { urlInput = RetrofitClient.DEFAULT_LOCAL_URL },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("USB Local (127.0.0.1)", color = AccentTeal, fontSize = 12.sp)
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(

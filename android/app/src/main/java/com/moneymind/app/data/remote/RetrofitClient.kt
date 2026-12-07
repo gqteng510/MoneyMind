@@ -15,9 +15,10 @@ object RetrofitClient {
     private const val PREFS_NAME = "moneymind_fcm_prefs"
     private const val KEY_BACKEND_URL = "backend_base_url"
     const val DEFAULT_LOCAL_URL = "http://127.0.0.1:8000/"
+    const val DEFAULT_CLOUD_URL = "https://moneymind-production-51efb14b.up.railway.app/"
 
     @Volatile
-    private var currentBaseUrl: String = DEFAULT_LOCAL_URL
+    private var currentBaseUrl: String = DEFAULT_CLOUD_URL
 
     @Volatile
     private var cachedService: MoneyMindApiService? = null
@@ -55,7 +56,7 @@ object RetrofitClient {
 
     fun load(context: Context) {
         val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_BACKEND_URL, DEFAULT_LOCAL_URL)
+            .getString(KEY_BACKEND_URL, DEFAULT_CLOUD_URL)
         currentBaseUrl = normalizeUrl(saved)
         cachedService = buildService(currentBaseUrl)
     }
@@ -73,7 +74,7 @@ object RetrofitClient {
 
     fun normalizeUrl(rawUrl: String?): String {
         val trimmed = (rawUrl ?: "").trim()
-        if (trimmed.isBlank()) return DEFAULT_LOCAL_URL
+        if (trimmed.isBlank()) return DEFAULT_CLOUD_URL
         val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {
