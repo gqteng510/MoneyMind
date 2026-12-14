@@ -38,11 +38,13 @@ fun DashboardScreen(
     summary: DashboardSummaryResponse?,
     profilePictureBase64: String?,
     onManageTransactionsClick: () -> Unit,
+    onImportTransactionsClick: () -> Unit = {},
     onManageBudgetClick: () -> Unit,
     onGenerateReportClick: () -> Unit,
     onNavigateToAiInsight: () -> Unit,
     onNavigateToAnalysis: () -> Unit = {},
     onNavigateToBudget: () -> Unit = {},
+    onNavigateToSavings: () -> Unit = {},
     onAlertsClick: () -> Unit = {},
     onCurrencyClick: () -> Unit = {},
     onDeleteTransaction: (String) -> Unit,
@@ -551,6 +553,52 @@ fun DashboardScreen(
                     }
                 }
 
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Actual Savings & Goal Card (distinct from Remaining Balance)
+                val actualMonthlySav = summary?.actualMonthlySavings ?: 0.0
+                val savGoal = summary?.monthlySavingsGoal ?: 0.0
+                val savPct = summary?.savingsGoalProgressPct ?: 0.0
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardDark),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .clickable { onNavigateToSavings() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AccentGreen.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Savings, contentDescription = null, tint = AccentGreen)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Savings Management", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                            Text(
+                                text = if (savGoal > 0) {
+                                    "This month: ${CurrencyManager.format(actualMonthlySav)} / ${CurrencyManager.format(savGoal)} (${String.format(java.util.Locale.US, "%.1f%%", savPct)})"
+                                } else if (actualMonthlySav > 0) {
+                                    "Actual savings this month: ${CurrencyManager.format(actualMonthlySav)}"
+                                } else {
+                                    "Tap to record actual savings & set a monthly goal"
+                                },
+                                fontSize = 12.sp,
+                                color = TextSecondary
+                            )
+                        }
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = AccentGold)
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(22.dp))
             }
         }
@@ -570,13 +618,25 @@ fun DashboardScreen(
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
-                Text(
-                    text = "+ Add",
-                    color = GoldLight,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.clickable { onManageTransactionsClick() }
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Import",
+                        color = AccentTeal,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { onImportTransactionsClick() }
+                    )
+                    Text(
+                        text = "+ Add",
+                        color = GoldLight,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.clickable { onManageTransactionsClick() }
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
         }

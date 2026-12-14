@@ -26,6 +26,14 @@ data class BudgetItem(
     val color: String = "#4D96FF"
 )
 
+data class SavingsRecord(
+    val id: String = "",
+    val title: String = "",
+    val amount: Double = 0.0,
+    val date: String = "",
+    val timestamp: Long = 0L
+)
+
 data class SpendingForecast(
     @SerializedName("predicted_total") val predictedTotal: Double = 0.0,
     @SerializedName("current_spent") val currentSpent: Double = 0.0,
@@ -55,6 +63,8 @@ data class FinancialHealth(
     val score: Int = 75,
     val rating: String = "Good",
     @SerializedName("savings_rate_pct") val savingsRatePct: Double = 0.0,
+    @SerializedName("savings_behaviour_score") val savingsBehaviourScore: Int? = null,
+    @SerializedName("savings_behaviour_status") val savingsBehaviourStatus: String = "Unavailable",
     val breakdown: HealthBreakdown = HealthBreakdown()
 )
 
@@ -64,7 +74,13 @@ data class ProactiveInsight(
     val title: String = "",
     val message: String = "",
     val icon: String = "sparkles",
-    val severity: String = "INFO"
+    val severity: String = "INFO",
+    val priority: String = "Low",
+    @SerializedName("detected_behaviour") val detectedBehaviour: String = "",
+    @SerializedName("supporting_data") val supportingData: String = "",
+    val explanation: String = "",
+    @SerializedName("suggested_action") val suggestedAction: String = "",
+    @SerializedName("expected_benefit") val expectedBenefit: String = ""
 )
 
 data class DashboardSummaryResponse(
@@ -77,13 +93,30 @@ data class DashboardSummaryResponse(
     @SerializedName("health_score") val healthScore: FinancialHealth,
     @SerializedName("recent_transactions") val recentTransactions: List<TransactionItem>,
     val budgets: List<BudgetItem>,
-    @SerializedName("proactive_insights") val proactiveInsights: List<ProactiveInsight>
+    @SerializedName("proactive_insights") val proactiveInsights: List<ProactiveInsight>,
+    @SerializedName("actual_monthly_savings") val actualMonthlySavings: Double = 0.0,
+    @SerializedName("total_accumulated_savings") val totalAccumulatedSavings: Double = 0.0,
+    @SerializedName("monthly_savings_goal") val monthlySavingsGoal: Double = 0.0,
+    @SerializedName("savings_goal_progress_pct") val savingsGoalProgressPct: Double = 0.0,
+    @SerializedName("has_savings_records") val hasSavingsRecords: Boolean = false,
+    @SerializedName("savings_records") val savingsRecords: List<SavingsRecord> = emptyList()
 )
 
 data class ChatMessage(
     val sender: String, // "user" or "ai"
     val text: String,
     val timestamp: String = ""
+)
+
+data class ChatHistoryTurn(
+    val sender: String,
+    val text: String
+)
+
+data class ChatRequest(
+    val message: String,
+    val history: List<ChatHistoryTurn> = emptyList(),
+    @SerializedName("currency_symbol") val currencySymbol: String = "RM"
 )
 
 data class ExecutiveSummary(
@@ -93,7 +126,11 @@ data class ExecutiveSummary(
     @SerializedName("savings_rate_percent") val savingsRatePercent: Double,
     @SerializedName("health_score") val healthScore: Int,
     @SerializedName("health_rating") val healthRating: String,
-    @SerializedName("forecasted_month_end_spend") val forecastedMonthEndSpend: Double
+    @SerializedName("forecasted_month_end_spend") val forecastedMonthEndSpend: Double,
+    @SerializedName("actual_monthly_savings") val actualMonthlySavings: Double = 0.0,
+    @SerializedName("total_accumulated_savings") val totalAccumulatedSavings: Double = 0.0,
+    @SerializedName("monthly_savings_goal") val monthlySavingsGoal: Double = 0.0,
+    @SerializedName("savings_behaviour_status") val savingsBehaviourStatus: String = "Unavailable"
 )
 
 data class CategorySpend(

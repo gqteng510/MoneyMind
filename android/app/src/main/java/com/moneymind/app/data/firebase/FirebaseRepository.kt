@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.moneymind.app.data.model.*
 import com.moneymind.app.utils.CurrencyManager
+import com.moneymind.app.utils.ValidImportedTransaction
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
@@ -23,8 +24,12 @@ object FirebaseRepository {
         val cleanName = name.trim().ifBlank { cleanEmail.substringBefore("@") }
 
         return try {
-            // Check live Firestore server (IPv4-first REST, avoids offline cache & IPv6 hangs)
-            val existingDoc = FirebaseRestClient.getDocument("users", cleanEmail)
+            // Check live Firestore server (if rules allow pre-auth lookup; otherwise Auth signUp enforces uniqueness)
+            val existingDoc = try {
+                FirebaseRestClient.getDocument("users", cleanEmail)
+            } catch (_: Exception) {
+                null
+            }
             if (existingDoc != null) {
                 return Result.failure(Exception("An account with this email already exists. Please login instead."))
             }
@@ -178,7 +183,40 @@ object FirebaseRepository {
                 b.copy(spent = actualSpent)
             }
 
-            // 3. Compute real-time totals (Starts at 0.0 for new user)
+            // 2b. Fetch savings records & monthly savings goal for this user from Firestore
+            val savingsDocs = FirebaseRestClient.queryCollection(
+                "savings",
+                listOf("user_email" to cleanEmail)
+            )
+            val savingsRecords = savingsDocs.mapNotNull { d ->
+                val f = FirebaseRestClient.fieldsOf(d)
+                val id = FirebaseRestClient.getString(f, "id") ?: FirebaseRestClient.docId(d)
+                val title = FirebaseRestClient.getString(f, "title") ?: "Savings"
+                val amount = FirebaseRestClient.getDouble(f, "amount") ?: 0.0
+                val date = FirebaseRestClient.getString(f, "date") ?: ""
+                val ts = FirebaseRestClient.getDouble(f, "timestamp")?.toLong() ?: 0L
+                SavingsRecord(id, title, amount, date, ts)
+            }.sortedWith(compareByDescending<SavingsRecord> { it.date }.thenByDescending { it.timestamp })
+
+            val userDoc = FirebaseRestClient.getDocument("users", cleanEmail)
+            val userFields = userDoc?.let { FirebaseRestClient.fieldsOf(it) }
+            val monthlySavingsGoal = max(0.0, userFields?.let { FirebaseRestClient.getDouble(it, "monthly_savings_goal") } ?: 0.0)
+
+            val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+            val monthlySavingsRecords = savingsRecords.filter { it.date.startsWith(currentMonthPrefix) }
+            val actualMonthlySavings = monthlySavingsRecords.sumOf { it.amount }
+            val totalAccumulatedSavings = savingsRecords.sumOf { it.amount }
+            val hasMonthlySavingsRecords = monthlySavingsRecords.isNotEmpty()
+            val monthlyIncome = transactions
+                .filter { it.type.equals("income", ignoreCase = true) && it.date.startsWith(currentMonthPrefix) }
+                .sumOf { it.amount }
+            val goalProgressPct = if (monthlySavingsGoal > 0.0) {
+                (actualMonthlySavings / monthlySavingsGoal) * 100.0
+            } else {
+                0.0
+            }
+
+            // 3. Compute real-time totals (Remaining Balance = Income - Expenses; never double-deduct savings)
             val totalIncome = transactions
                 .filter { it.type.equals("income", ignoreCase = true) }
                 .sumOf { it.amount }
@@ -206,60 +244,27 @@ object FirebaseRepository {
                 trend = if (transactions.isEmpty()) "new" else (if (totalIncome > 0 && predictedTotal > totalIncome * 0.8) "caution" else "healthy")
             )
 
-            // 5. Health score calculation
-            val savingsRate = if (totalIncome > 0) ((totalIncome - totalExpenses) / totalIncome) * 100 else 0.0
-            val healthScoreVal = if (transactions.isEmpty()) 100 else when {
-                savingsRate >= 40.0 -> 92
-                savingsRate >= 25.0 -> 84
-                savingsRate >= 10.0 -> 72
-                else -> 58
-            }
-            val healthRatingStr = if (transactions.isEmpty()) "New Account" else when {
-                healthScoreVal >= 85 -> "Excellent"
-                healthScoreVal >= 70 -> "Good"
-                else -> "Needs Attention"
-            }
-
-            // 6. Proactive AI insights for new user
-            val insights = mutableListOf<ProactiveInsight>()
-            if (transactions.isEmpty()) {
-                insights.add(
-                    ProactiveInsight(
-                        id = "ins_welcome",
-                        type = "TIP",
-                        title = "Welcome to MoneyMind!",
-                        message = "Your account is fresh and ready. Tap '+ Add' under Recent Transactions or Manage Transactions to record your first income or expense.",
-                        icon = "sparkles",
-                        severity = "INFO"
-                    )
-                )
-            } else {
-                if (savingsRate > 30) {
-                    insights.add(
-                        ProactiveInsight(
-                            id = "ins_1",
-                            type = "ACHIEVEMENT",
-                            title = "Strong Savings Rate (${savingsRate.toInt()}%)",
-                            message = "Your savings trajectory is well ahead of the 20% standard recommended rule.",
-                            icon = "sparkles",
-                            severity = "INFO"
-                        )
-                    )
-                }
-                val highBudget = budgets.find { it.limit > 0 && it.spent > it.limit * 0.85 }
-                if (highBudget != null) {
-                    insights.add(
-                        ProactiveInsight(
-                            id = "ins_2",
-                            type = "WARNING",
-                            title = "${highBudget.category} Alert",
-                            message = "You have used ${(highBudget.spent / highBudget.limit * 100).toInt()}% of your ${highBudget.category} budget.",
-                            icon = "alert",
-                            severity = "WARNING"
-                        )
-                    )
-                }
-            }
+            // 5. Health score calculation using Actual Monthly Savings
+            val health = computeFinancialHealth(
+                totalIncome = totalIncome,
+                totalExpenses = totalExpenses,
+                budgets = budgets,
+                actualMonthlySavings = actualMonthlySavings,
+                monthlyIncome = monthlyIncome,
+                hasSavingsRecords = hasMonthlySavingsRecords,
+                hasTransactions = transactions.isNotEmpty()
+            )
+            val localAnomalies = detectLocalAnomalies(transactions)
+            val insights = buildExplainableInsights(
+                transactions = transactions,
+                budgets = budgets,
+                actualMonthlySavings = actualMonthlySavings,
+                monthlySavingsGoal = monthlySavingsGoal,
+                goalProgressPct = goalProgressPct,
+                hasMonthlySavingsRecords = hasMonthlySavingsRecords,
+                health = health,
+                anomalies = localAnomalies
+            )
 
             Result.success(
                 DashboardSummaryResponse(
@@ -268,16 +273,318 @@ object FirebaseRepository {
                     totalIncome = totalIncome,
                     totalExpenses = totalExpenses,
                     forecast = forecast,
-                    anomaliesCount = if (transactions.isEmpty()) 0 else (if (budgets.any { it.limit > 0 && it.spent > it.limit }) 1 else 0),
-                    healthScore = FinancialHealth(score = healthScoreVal, rating = healthRatingStr, savingsRatePct = savingsRate),
+                    anomaliesCount = localAnomalies.size,
+                    healthScore = health,
                     recentTransactions = transactions,
                     budgets = budgets,
-                    proactiveInsights = insights
+                    proactiveInsights = insights,
+                    actualMonthlySavings = actualMonthlySavings,
+                    totalAccumulatedSavings = totalAccumulatedSavings,
+                    monthlySavingsGoal = monthlySavingsGoal,
+                    savingsGoalProgressPct = goalProgressPct,
+                    hasSavingsRecords = hasMonthlySavingsRecords,
+                    savingsRecords = savingsRecords
                 )
             )
         } catch (e: Exception) {
             Log.e("MoneyMindRepo", "getDashboardData failed for $cleanEmail", e)
             Result.failure(e)
+        }
+    }
+
+    internal fun detectLocalAnomalies(transactions: List<TransactionItem>): List<AnomalyItem> {
+        val expenses = transactions.filter { it.type.equals("expense", ignoreCase = true) && it.amount > 0 }
+        if (expenses.size < 4) return emptyList()
+
+        val sortedAmounts = expenses.map { it.amount }.sorted()
+        val mid = sortedAmounts.size / 2
+        val q1 = sortedAmounts[mid / 2]
+        val q3 = sortedAmounts[mid + (mid / 2)]
+        val iqr = q3 - q1
+        if (iqr <= 0.0) return emptyList()
+        val cutoff = q3 + 1.5 * iqr
+        val avg = sortedAmounts.average()
+
+        return expenses.filter { it.amount > cutoff && it.amount > avg * 1.5 }
+            .map { tx ->
+                AnomalyItem(
+                    id = tx.id,
+                    title = tx.title,
+                    amount = tx.amount,
+                    category = tx.category,
+                    date = tx.date,
+                    severity = if (tx.amount > cutoff * 1.5) "HIGH" else "MEDIUM",
+                    reason = "Statistical outlier: ${CurrencyManager.format(tx.amount)} exceeds 1.5x IQR threshold (${CurrencyManager.format(cutoff)})."
+                )
+            }
+    }
+
+    internal fun buildExplainableInsights(
+        transactions: List<TransactionItem>,
+        budgets: List<BudgetItem>,
+        actualMonthlySavings: Double,
+        monthlySavingsGoal: Double,
+        goalProgressPct: Double,
+        hasMonthlySavingsRecords: Boolean,
+        health: FinancialHealth,
+        anomalies: List<AnomalyItem> = emptyList()
+    ): List<ProactiveInsight> {
+        if (transactions.isEmpty() && !hasMonthlySavingsRecords) return emptyList()
+
+        val curMonth = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+        val curTxs = transactions.filter { it.date.startsWith(curMonth) }
+        val activeTxs = curTxs.ifEmpty { transactions }
+
+        val activeIncome = activeTxs.filter { it.type.equals("income", ignoreCase = true) }.sumOf { it.amount }
+            .let { if (it > 0) it else transactions.filter { t -> t.type.equals("income", ignoreCase = true) }.sumOf { t -> t.amount } }
+        val activeExpenses = activeTxs.filter { it.type.equals("expense", ignoreCase = true) }.sumOf { it.amount }
+        val remaining = activeIncome - activeExpenses
+
+        val catTotals = activeTxs
+            .filter { it.type.equals("expense", ignoreCase = true) && it.amount > 0 }
+            .groupBy { it.category.ifBlank { "General" } }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+            .entries
+            .sortedByDescending { it.value }
+
+        val recs = mutableListOf<ProactiveInsight>()
+
+        // 1. Overspending (High)
+        if (activeIncome > 0 && activeExpenses > activeIncome) {
+            val deficit = activeExpenses - activeIncome
+            val topCat = catTotals.firstOrNull()
+            val cutTarget = if (topCat != null) kotlin.math.min(deficit, topCat.value * 0.20) else deficit * 0.50
+            recs.add(
+                ProactiveInsight(
+                    id = "overspending-deficit",
+                    type = "ALERT",
+                    title = "Expenses Exceed Monthly Income",
+                    message = "Spending is ${CurrencyManager.format(deficit)} above income.",
+                    icon = "warning",
+                    severity = "CRITICAL",
+                    priority = "High",
+                    detectedBehaviour = "Overspending (expenses exceed income)",
+                    supportingData = "Expenses ${CurrencyManager.format(activeExpenses)} vs Income ${CurrencyManager.format(activeIncome)} (deficit ${CurrencyManager.format(deficit)})",
+                    explanation = "Your spending is ${CurrencyManager.format(deficit)} higher than your income, leaving no buffer for savings.",
+                    suggestedAction = "Trim discretionary spending by ${CurrencyManager.format(cutTarget)}" + (topCat?.let { " starting with ${it.key} (${CurrencyManager.format(it.value)})." } ?: "."),
+                    expectedBenefit = "Reduces your monthly deficit and helps restore positive cashflow."
+                )
+            )
+        }
+
+        // 2. Budget Exceeded (High) & Approaching (Medium)
+        val exceeded = budgets.filter { it.limit > 0 && it.spent > it.limit }
+        for (b in exceeded.take(2)) {
+            val overBy = b.spent - b.limit
+            val pct = ((b.spent / b.limit) * 100.0).toInt()
+            recs.add(
+                ProactiveInsight(
+                    id = "budget-over-${b.category.lowercase().replace(" ", "-")}",
+                    type = "ALERT",
+                    title = "Budget Exceeded: ${b.category}",
+                    message = "Exceeded ${b.category} budget by ${CurrencyManager.format(overBy)}.",
+                    icon = "warning",
+                    severity = "CRITICAL",
+                    priority = "High",
+                    detectedBehaviour = "Budget exceeded in ${b.category}",
+                    supportingData = "${CurrencyManager.format(b.spent)} spent vs ${CurrencyManager.format(b.limit)} limit ($pct%)",
+                    explanation = "Your ${b.category} spending is ${CurrencyManager.format(overBy)} above your planned cap.",
+                    suggestedAction = "Pause non-essential ${b.category} purchases for the rest of the month.",
+                    expectedBenefit = "Prevents further budget overrun and protects your remaining balance."
+                )
+            )
+        }
+
+        val approaching = budgets.filter { it.limit > 0 && it.spent <= it.limit && (it.spent / it.limit) >= 0.80 }
+        for (b in approaching.take(1)) {
+            val left = b.limit - b.spent
+            val pct = ((b.spent / b.limit) * 100.0).toInt()
+            recs.add(
+                ProactiveInsight(
+                    id = "budget-warn-${b.category.lowercase().replace(" ", "-")}",
+                    type = "WARNING",
+                    title = "Approaching Limit: ${b.category}",
+                    message = "$pct% of ${b.category} budget used.",
+                    icon = "bell",
+                    severity = "WARNING",
+                    priority = "Medium",
+                    detectedBehaviour = "${b.category} budget is nearing its limit",
+                    supportingData = "${CurrencyManager.format(b.spent)} / ${CurrencyManager.format(b.limit)} ($pct% used, ${CurrencyManager.format(left)} left)",
+                    explanation = "Only ${CurrencyManager.format(left)} remains in your ${b.category} budget.",
+                    suggestedAction = "Keep remaining ${b.category} spending under ${CurrencyManager.format(left)} until month-end.",
+                    expectedBenefit = "Keeps your Budget Control score high and avoids an over-budget penalty."
+                )
+            )
+        }
+
+        // 3. Savings Goal / Savings Habit (Medium)
+        if (monthlySavingsGoal > 0 && actualMonthlySavings < monthlySavingsGoal) {
+            val gap = monthlySavingsGoal - actualMonthlySavings
+            recs.add(
+                ProactiveInsight(
+                    id = "savings-goal-gap",
+                    type = "SAVINGS",
+                    title = "Close Monthly Savings Goal Gap",
+                    message = "${String.format(Locale.US, "%.1f%%", goalProgressPct)} of monthly savings goal reached.",
+                    icon = "sparkles",
+                    severity = "INFO",
+                    priority = "Medium",
+                    detectedBehaviour = "Actual savings are below your monthly savings goal",
+                    supportingData = "${CurrencyManager.format(actualMonthlySavings)} saved of ${CurrencyManager.format(monthlySavingsGoal)} goal (${String.format(Locale.US, "%.1f%%", goalProgressPct)})",
+                    explanation = "You still need ${CurrencyManager.format(gap)} to reach your monthly target.",
+                    suggestedAction = if (remaining >= gap) {
+                        "Transfer ${CurrencyManager.format(gap)} into Savings Management from your remaining balance (${CurrencyManager.format(remaining)})."
+                    } else {
+                        "Trim non-essential spending to free up ${CurrencyManager.format(gap)} for your goal."
+                    },
+                    expectedBenefit = "Helps reach 100% of your monthly goal and improves your Savings Behaviour score."
+                )
+            )
+        } else if (!hasMonthlySavingsRecords && activeIncome > 0) {
+            recs.add(
+                ProactiveInsight(
+                    id = "savings-unrecorded",
+                    type = "SAVINGS",
+                    title = "Record Your Actual Monthly Savings",
+                    message = "No actual savings records logged this month.",
+                    icon = "sparkles",
+                    severity = "INFO",
+                    priority = "Medium",
+                    detectedBehaviour = "No actual savings contributions recorded this month",
+                    supportingData = "Monthly income ${CurrencyManager.format(activeIncome)}, actual savings ${CurrencyManager.format(0.0)} (Savings Behaviour: Unavailable)",
+                    explanation = "Remaining balance is not counted as savings. Without recorded savings, Savings Behaviour cannot be scored.",
+                    suggestedAction = "Log intentional savings in Budget → Savings (20% target: ${CurrencyManager.format(activeIncome * 0.20)}).",
+                    expectedBenefit = "Unlocks your Savings Behaviour score and tracks real savings progress."
+                )
+            )
+        }
+
+        // 4. Real Anomaly (Medium)
+        anomalies.firstOrNull()?.let { anom ->
+            recs.add(
+                ProactiveInsight(
+                    id = "anomaly-${anom.id}",
+                    type = "ANOMALY",
+                    title = "Unusual Transaction: ${anom.title}",
+                    message = anom.reason,
+                    icon = "activity",
+                    severity = "WARNING",
+                    priority = "Medium",
+                    detectedBehaviour = "Statistical outlier detected in expense history",
+                    supportingData = "${CurrencyManager.format(anom.amount)} in ${anom.category} on ${anom.date}",
+                    explanation = anom.reason,
+                    suggestedAction = "Verify whether this was a one-off expense or adjust your ${anom.category} budget.",
+                    expectedBenefit = "Catches unusual spending spikes before month-end."
+                )
+            )
+        }
+
+        // 5. Healthy Financial Behaviour (Low)
+        if (activeIncome > 0 && activeExpenses <= activeIncome && exceeded.isEmpty() && hasMonthlySavingsRecords && health.savingsRatePct >= 20.0) {
+            recs.add(
+                ProactiveInsight(
+                    id = "healthy-habit",
+                    type = "ACHIEVEMENT",
+                    title = "Healthy Spending & Savings Discipline",
+                    message = "Saving ${String.format(Locale.US, "%.1f%%", health.savingsRatePct)} while staying within budgets.",
+                    icon = "sparkles",
+                    severity = "POSITIVE",
+                    priority = "Low",
+                    detectedBehaviour = "Healthy financial behaviour across expenses, budgets, and savings",
+                    supportingData = "Expenses ${CurrencyManager.format(activeExpenses)} within ${CurrencyManager.format(activeIncome)} income; ${String.format(Locale.US, "%.1f%%", health.savingsRatePct)} actual savings rate",
+                    explanation = "You are staying within budgets and meeting the 20%+ actual savings benchmark.",
+                    suggestedAction = "Maintain your current category limits and continue logging savings consistently.",
+                    expectedBenefit = "Keeps your Financial Health Score in the Excellent range."
+                )
+            )
+        }
+
+        val rank = mapOf("High" to 0, "Medium" to 1, "Low" to 2)
+        return recs
+            .distinctBy { "${it.id}:${it.supportingData}" }
+            .sortedBy { rank[it.priority] ?: 2 }
+            .take(5)
+    }
+
+    internal fun answerChatOfflineFallback(
+        userName: String,
+        query: String,
+        summary: DashboardSummaryResponse?,
+        history: List<ChatMessage>
+    ): String {
+        if (summary == null || (summary.recentTransactions.isEmpty() && !summary.hasSavingsRecords)) {
+            return "You don't have any recorded transactions or savings yet. Add or import data first so I can answer using your real figures."
+        }
+        val q = query.lowercase(Locale.ROOT)
+        val txs = summary.recentTransactions
+        val expenseTxs = txs.filter { it.type.equals("expense", ignoreCase = true) }
+        val catTotals = expenseTxs.groupBy { it.category.ifBlank { "General" } }
+            .mapValues { (_, list) -> list.sumOf { it.amount } }
+            .entries.sortedByDescending { it.value }
+
+        val resolvedCat = catTotals.firstOrNull { q.contains(it.key.lowercase(Locale.ROOT)) }?.key
+            ?: summary.budgets.firstOrNull { q.contains(it.category.lowercase(Locale.ROOT)) }?.category
+            ?: if (listOf("it", "that category", "those expenses", "reduce").any { q.contains(it) }) {
+                history.reversed().firstNotNullOfOrNull { msg ->
+                    catTotals.firstOrNull { msg.text.lowercase(Locale.ROOT).contains(it.key.lowercase(Locale.ROOT)) }?.key
+                }
+            } else null
+
+        if (resolvedCat != null && listOf("left", "remaining", "budget", "reduce", "cut", "spend").any { q.contains(it) }) {
+            val spent = catTotals.firstOrNull { it.key.equals(resolvedCat, ignoreCase = true) }?.value ?: 0.0
+            val b = summary.budgets.firstOrNull { it.category.equals(resolvedCat, ignoreCase = true) }
+            val budgetInfo = if (b != null) {
+                val left = b.limit - b.spent
+                if (left >= 0) " Remaining budget: ${CurrencyManager.format(left)} of ${CurrencyManager.format(b.limit)}."
+                else " Exceeded budget by ${CurrencyManager.format(kotlin.math.abs(left))}."
+            } else ""
+            return "(Offline sync) $resolvedCat spending is ${CurrencyManager.format(spent)}.$budgetInfo Trimming ~15% (${CurrencyManager.format(spent * 0.15)}) can boost your remaining balance."
+        }
+
+        return when {
+            listOf("most", "highest", "top", "why").any { q.contains(it) } -> {
+                val top = catTotals.firstOrNull()
+                if (top == null) "(Offline sync) Total expenses are ${CurrencyManager.format(summary.totalExpenses)} with no categorized expenses yet."
+                else "(Offline sync) Total expenses are ${CurrencyManager.format(summary.totalExpenses)}. ${top.key} is your highest category at ${CurrencyManager.format(top.value)}."
+            }
+            listOf("save", "saving", "goal").any { q.contains(it) } -> {
+                val goalText = if (summary.monthlySavingsGoal > 0) {
+                    " Monthly goal: ${CurrencyManager.format(summary.monthlySavingsGoal)} (${String.format(Locale.US, "%.1f%%", summary.savingsGoalProgressPct)})."
+                } else ""
+                "(Offline sync) Actual savings this month: ${CurrencyManager.format(summary.actualMonthlySavings)} (Total saved: ${CurrencyManager.format(summary.totalAccumulatedSavings)}).$goalText Remaining balance (Income - Expenses): ${CurrencyManager.format(summary.totalBalance)}."
+            }
+            listOf("budget", "exceeded").any { q.contains(it) } -> {
+                if (summary.budgets.isEmpty()) "(Offline sync) No budgets are configured yet."
+                else summary.budgets.joinToString("\n") { b ->
+                    "• ${b.category}: ${CurrencyManager.format(b.spent)} / ${CurrencyManager.format(b.limit)}"
+                }
+            }
+            listOf("recommend", "improve", "suggestion", "tip", "advice").any { q.contains(it) } -> {
+                if (summary.proactiveInsights.isEmpty()) "(Offline sync) Add more transactions or savings to unlock personalized recommendations."
+                else "(Offline sync) Top recommendations:\n" + summary.proactiveInsights.take(3).mapIndexed { idx, rec ->
+                    "${idx + 1}. ${rec.title} [${rec.priority}]: ${rec.suggestedAction.ifBlank { rec.message }}"
+                }.joinToString("\n")
+            }
+            listOf("compare", "last month", "previous month", "trend").any { q.contains(it) } -> {
+                val curM = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+                val cal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val prevM = SimpleDateFormat("yyyy-MM", Locale.US).format(cal.time)
+                val curExp = expenseTxs.filter { it.date.startsWith(curM) }.sumOf { it.amount }
+                val prevExp = expenseTxs.filter { it.date.startsWith(prevM) }.sumOf { it.amount }
+                if (prevExp <= 0.0) "(Offline sync) Only current period expenses (${CurrencyManager.format(curExp)}) are recorded; no previous month data to compare."
+                else {
+                    val diff = curExp - prevExp
+                    val dir = if (diff >= 0) "higher" else "lower"
+                    "(Offline sync) This month ($curM): ${CurrencyManager.format(curExp)} vs Last month ($prevM): ${CurrencyManager.format(prevExp)} (${CurrencyManager.format(kotlin.math.abs(diff))} $dir)."
+                }
+            }
+            listOf("score", "health").any { q.contains(it) } -> {
+                val h = summary.healthScore
+                "(Offline sync) Financial Health Score: ${h.score}/100 (${h.rating}). Savings Behaviour: ${h.savingsBehaviourStatus}, Budget Control: ${h.breakdown.budgetControl}/35, Expense Ratio: ${h.breakdown.expenseRatio}/25."
+            }
+            else -> {
+                "(Offline sync) Income: ${CurrencyManager.format(summary.totalIncome)}, Expenses: ${CurrencyManager.format(summary.totalExpenses)}, Remaining Balance: ${CurrencyManager.format(summary.totalBalance)}, Actual Monthly Savings: ${CurrencyManager.format(summary.actualMonthlySavings)}."
+            }
         }
     }
 
@@ -307,6 +614,11 @@ object FirebaseRepository {
         )
     }
 
+    data class BatchImportResult(
+        val savedCount: Int,
+        val failedCount: Int
+    )
+
     suspend fun addTransaction(
         userEmail: String,
         title: String,
@@ -317,7 +629,7 @@ object FirebaseRepository {
     ): Boolean {
         val cleanEmail = userEmail.trim().lowercase()
         return try {
-            val txId = "tx_${System.currentTimeMillis()}"
+            val txId = "tx_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
             val txMap = hashMapOf<String, Any?>(
                 "id" to txId,
                 "user_email" to cleanEmail,
@@ -351,6 +663,250 @@ object FirebaseRepository {
         } catch (_: Exception) {
             false
         }
+    }
+
+    internal fun computeFinancialHealth(
+        totalIncome: Double,
+        totalExpenses: Double,
+        budgets: List<BudgetItem>,
+        actualMonthlySavings: Double,
+        monthlyIncome: Double,
+        hasSavingsRecords: Boolean,
+        hasTransactions: Boolean = true
+    ): FinancialHealth {
+        if (!hasTransactions && !hasSavingsRecords) {
+            return FinancialHealth(
+                score = 100,
+                rating = "New Account",
+                savingsRatePct = 0.0,
+                savingsBehaviourScore = null,
+                savingsBehaviourStatus = "Unavailable",
+                breakdown = HealthBreakdown(
+                    savingsDiscipline = 0,
+                    budgetControl = 35,
+                    expenseRatio = 25
+                )
+            )
+        }
+
+        val savingsRatePct: Double
+        val savingsBehaviourScore: Int?
+        val savingsBehaviourStatus: String
+
+        if (hasSavingsRecords && monthlyIncome > 0.0) {
+            savingsRatePct = (actualMonthlySavings / monthlyIncome) * 100.0
+            savingsBehaviourScore = when {
+                savingsRatePct >= 20.0 -> 100
+                savingsRatePct >= 15.0 -> 90
+                savingsRatePct >= 10.0 -> 75
+                savingsRatePct >= 5.0 -> 50
+                savingsRatePct >= 1.0 -> 25
+                else -> 0
+            }
+            savingsBehaviourStatus = "Available"
+        } else {
+            savingsRatePct = 0.0
+            savingsBehaviourScore = null
+            savingsBehaviourStatus = "Unavailable"
+        }
+
+        val totalBudgetLimit = budgets.sumOf { it.limit }
+        val budget100 = if (totalBudgetLimit > 0.0) {
+            val adherence = max(0.0, 1.0 - max(0.0, (totalExpenses - totalBudgetLimit) / totalBudgetLimit))
+            kotlin.math.round(adherence * 100.0).toInt()
+        } else {
+            70
+        }
+
+        val ratio100 = if (totalIncome <= 0.0) {
+            if (totalExpenses <= 0.0) 100 else 16
+        } else {
+            val ratio = totalExpenses / totalIncome
+            when {
+                ratio <= 0.60 -> 100
+                ratio <= 0.80 -> 80
+                ratio <= 1.00 -> 48
+                else -> 16
+            }
+        }
+
+        val budgetWeighted = kotlin.math.round((budget100 / 100.0) * 35.0).toInt()
+        val ratioWeighted = kotlin.math.round((ratio100 / 100.0) * 25.0).toInt()
+
+        val savingsWeighted: Int
+        val totalScore: Int
+        if (savingsBehaviourScore != null) {
+            savingsWeighted = kotlin.math.round((savingsBehaviourScore / 100.0) * 40.0).toInt()
+            totalScore = (savingsWeighted + budgetWeighted + ratioWeighted).coerceIn(0, 100)
+        } else {
+            savingsWeighted = 0
+            totalScore = kotlin.math.round(((budget100 * 0.35) + (ratio100 * 0.25)) / 0.60).toInt().coerceIn(0, 100)
+        }
+
+        val rating = when {
+            totalScore >= 85 -> "Excellent"
+            totalScore >= 70 -> "Good"
+            totalScore >= 55 -> "Fair"
+            else -> "Needs Attention"
+        }
+
+        return FinancialHealth(
+            score = totalScore,
+            rating = rating,
+            savingsRatePct = kotlin.math.round(savingsRatePct * 10.0) / 10.0,
+            savingsBehaviourScore = savingsBehaviourScore,
+            savingsBehaviourStatus = savingsBehaviourStatus,
+            breakdown = HealthBreakdown(
+                savingsDiscipline = savingsWeighted,
+                budgetControl = budgetWeighted,
+                expenseRatio = ratioWeighted
+            )
+        )
+    }
+
+    suspend fun addSavingsRecord(
+        userEmail: String,
+        title: String,
+        amount: Double,
+        date: String
+    ): Boolean {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            val now = System.currentTimeMillis()
+            val savId = "sav_${now}_${UUID.randomUUID().toString().take(6)}"
+            val savMap = hashMapOf<String, Any?>(
+                "id" to savId,
+                "user_email" to cleanEmail,
+                "title" to title.trim(),
+                "amount" to amount,
+                "date" to date,
+                "timestamp" to now
+            )
+            FirebaseRestClient.setDocument("savings", savId, savMap)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun updateSavingsRecord(
+        userEmail: String,
+        savingsId: String,
+        title: String,
+        amount: Double,
+        date: String
+    ): Boolean {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            val existing = FirebaseRestClient.getDocument("savings", savingsId)
+            val owner = existing?.let { FirebaseRestClient.getString(FirebaseRestClient.fieldsOf(it), "user_email") }
+            if (!owner.isNullOrBlank() && !owner.equals(cleanEmail, ignoreCase = true)) {
+                return false
+            }
+            val now = System.currentTimeMillis()
+            val savMap = hashMapOf<String, Any?>(
+                "id" to savingsId,
+                "user_email" to cleanEmail,
+                "title" to title.trim(),
+                "amount" to amount,
+                "date" to date,
+                "timestamp" to now
+            )
+            FirebaseRestClient.setDocument("savings", savingsId, savMap)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun deleteSavingsRecord(userEmail: String, savingsId: String): Boolean {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            val existing = FirebaseRestClient.getDocument("savings", savingsId)
+            val owner = existing?.let { FirebaseRestClient.getString(FirebaseRestClient.fieldsOf(it), "user_email") }
+            if (!owner.isNullOrBlank() && !owner.equals(cleanEmail, ignoreCase = true)) {
+                return false
+            }
+            FirebaseRestClient.deleteDocument("savings", savingsId)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun saveMonthlySavingsGoal(userEmail: String, goal: Double): Boolean {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            FirebaseRestClient.setDocument(
+                collection = "users",
+                docId = cleanEmail,
+                fields = mapOf("monthly_savings_goal" to max(0.0, goal)),
+                updateMaskFields = listOf("monthly_savings_goal")
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun addTransactionsBatch(
+        userEmail: String,
+        items: List<ValidImportedTransaction>
+    ): BatchImportResult {
+        val cleanEmail = userEmail.trim().lowercase()
+        var savedCount = 0
+        var failedCount = 0
+        val addedByCategory = mutableMapOf<String, Double>()
+
+        for (item in items) {
+            val ok = try {
+                val now = System.currentTimeMillis()
+                val txId = "tx_${now}_${UUID.randomUUID().toString().take(6)}"
+                val txMap = hashMapOf<String, Any?>(
+                    "id" to txId,
+                    "user_email" to cleanEmail,
+                    "title" to item.title.trim(),
+                    "amount" to item.amount,
+                    "type" to item.type.trim().lowercase(),
+                    "category" to item.category.trim(),
+                    "date" to item.date,
+                    "timestamp" to now
+                )
+                FirebaseRestClient.setDocument("transactions", txId, txMap)
+                if (item.type.equals("expense", ignoreCase = true)) {
+                    addedByCategory[item.category.trim()] =
+                        (addedByCategory[item.category.trim()] ?: 0.0) + item.amount
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) savedCount++ else failedCount++
+        }
+
+        // Update matching budgets once per category
+        for ((category, addedAmount) in addedByCategory) {
+            try {
+                val budgetDocs = FirebaseRestClient.queryCollection(
+                    "budgets",
+                    listOf("user_email" to cleanEmail, "category" to category)
+                )
+                for (doc in budgetDocs) {
+                    val bId = FirebaseRestClient.docId(doc)
+                    val currentSpent = FirebaseRestClient.getDouble(FirebaseRestClient.fieldsOf(doc), "spent") ?: 0.0
+                    FirebaseRestClient.setDocument(
+                        collection = "budgets",
+                        docId = bId,
+                        fields = mapOf("spent" to currentSpent + addedAmount),
+                        updateMaskFields = listOf("spent")
+                    )
+                }
+            } catch (_: Exception) {
+                // Dashboard refresh recalculates spent from transactions as well
+            }
+        }
+
+        return BatchImportResult(savedCount = savedCount, failedCount = failedCount)
     }
 
     suspend fun deleteTransaction(userEmail: String, txId: String): Boolean {

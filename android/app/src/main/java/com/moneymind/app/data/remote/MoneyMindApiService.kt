@@ -52,7 +52,7 @@ interface MoneyMindApiService {
     suspend fun chatWithAdvisor(
         @Query("email") email: String,
         @Query("user_name") userName: String,
-        @Body body: Map<String, String>
+        @Body body: ChatRequest
     ): Response<Map<String, String>>
 
     @POST("/api/reports/generate")

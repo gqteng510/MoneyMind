@@ -53,7 +53,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 var showAddTxDialog        by remember { mutableStateOf(false) }
+                var showImportTxDialog     by remember { mutableStateOf(false) }
                 var showManageBudgetDialog by remember { mutableStateOf(false) }
+                var budgetSection          by remember { mutableStateOf(0) }
+                var showAddEditSavingsDialog by remember { mutableStateOf(false) }
+                var editingSavingsRecord   by remember { mutableStateOf<SavingsRecord?>(null) }
+                var showSavingsGoalDialog  by remember { mutableStateOf(false) }
+                var isAiChatLoading        by remember { mutableStateOf(false) }
+                var aiChatError            by remember { mutableStateOf<String?>(null) }
                 var showLogoutConfirmDialog by remember { mutableStateOf(false) }
                 var showCurrencyDialog     by remember { mutableStateOf(false) }
                 var currentReport          by remember { mutableStateOf<FinancialReport?>(null) }
@@ -177,13 +184,21 @@ class MainActivity : ComponentActivity() {
                                             summary = summaryData,
                                             profilePictureBase64 = profilePicture,
                                             onManageTransactionsClick = { showAddTxDialog = true },
+                                            onImportTransactionsClick = { showImportTxDialog = true },
                                             onManageBudgetClick = { showManageBudgetDialog = true },
                                             onGenerateReportClick = {
                                                 generateLocalReportFallback(currentUser!!, summaryData) { currentReport = it }
                                             },
                                             onNavigateToAiInsight = { currentTab = NavigationTab.AI_INSIGHT },
                                             onNavigateToAnalysis = { currentTab = NavigationTab.ANALYSIS },
-                                            onNavigateToBudget = { currentTab = NavigationTab.BUDGET },
+                                            onNavigateToBudget = {
+                                                budgetSection = 0
+                                                currentTab = NavigationTab.BUDGET
+                                            },
+                                            onNavigateToSavings = {
+                                                budgetSection = 1
+                                                currentTab = NavigationTab.BUDGET
+                                            },
                                             onAlertsClick = { currentTab = NavigationTab.ALERTS },
                                             onCurrencyClick = { showCurrencyDialog = true },
                                             onDeleteTransaction = { txId ->
@@ -202,7 +217,7 @@ class MainActivity : ComponentActivity() {
                                         AnalysisScreen(summary = summaryData)
                                     }
 
-                                    // ── Budget ──────────────────────────────────
+                                    // ── Budget & Savings ─────────────────────────
                                     NavigationTab.BUDGET -> {
                                         BudgetScreen(
                                             budgets = summaryData?.budgets ?: emptyList(),
@@ -212,39 +227,93 @@ class MainActivity : ComponentActivity() {
                                                     FirebaseRepository.deleteBudget(budgetId)
                                                     refreshData(currentUser!!)
                                                 }
-                                            }
+                                            },
+                                            savingsRecords = summaryData?.savingsRecords ?: emptyList(),
+                                            actualMonthlySavings = summaryData?.actualMonthlySavings ?: 0.0,
+                                            totalAccumulatedSavings = summaryData?.totalAccumulatedSavings ?: 0.0,
+                                            monthlySavingsGoal = summaryData?.monthlySavingsGoal ?: 0.0,
+                                            goalProgressPct = summaryData?.savingsGoalProgressPct ?: 0.0,
+                                            selectedSection = budgetSection,
+                                            onSectionChange = { budgetSection = it },
+                                            onAddSavingsClick = {
+                                                editingSavingsRecord = null
+                                                showAddEditSavingsDialog = true
+                                            },
+                                            onEditSavingsClick = { record ->
+                                                editingSavingsRecord = record
+                                                showAddEditSavingsDialog = true
+                                            },
+                                            onDeleteSavings = { savingsId ->
+                                                coroutineScope.launch {
+                                                    val user = currentUser ?: return@launch
+                                                    FirebaseRepository.deleteSavingsRecord(user.email, savingsId)
+                                                    refreshData(user)
+                                                }
+                                            },
+                                            onSetSavingsGoalClick = { showSavingsGoalDialog = true }
                                         )
                                     }
 
                                     // ── AI Insight ──────────────────────────────
                                     NavigationTab.AI_INSIGHT -> {
-                                        val hasTxs = (summaryData?.recentTransactions?.size ?: 0) > 0
+                                        val realAnomalies = remember(summaryData?.recentTransactions) {
+                                            FirebaseRepository.detectLocalAnomalies(
+                                                summaryData?.recentTransactions ?: emptyList()
+                                            )
+                                        }
                                         AiInsightScreen(
                                             forecast = summaryData?.forecast,
-                                            anomalies = if (hasTxs) listOf(
-                                                AnomalyItem("a1", "High Expense Alert", 260.0, "Food & Dining", "2026-09-12", "HIGH", "Expense is significantly above your typical average")
-                                            ) else emptyList(),
+                                            anomalies = realAnomalies,
                                             insights = summaryData?.proactiveInsights ?: emptyList(),
                                             chatMessages = chatMessages,
+                                            isLoadingReply = isAiChatLoading,
+                                            chatError = aiChatError,
                                             onSendMessage = { query ->
+                                                val priorHistory = chatMessages.takeLast(8).map {
+                                                    ChatHistoryTurn(sender = it.sender, text = it.text)
+                                                }
                                                 chatMessages = chatMessages + ChatMessage("user", query)
+                                                isAiChatLoading = true
+                                                aiChatError = null
                                                 coroutineScope.launch {
                                                     try {
                                                         val res = RetrofitClient.apiService.chatWithAdvisor(
                                                             email = currentUser!!.email,
                                                             userName = currentUser!!.name,
-                                                            body = mapOf("message" to query)
+                                                            body = ChatRequest(
+                                                                message = query,
+                                                                history = priorHistory,
+                                                                currencySymbol = CurrencyManager.symbol
+                                                            )
                                                         )
-                                                        val reply = res.body()?.get("ai_response")
-                                                            ?: "I evaluated your finances. Keep tracking your transactions!"
-                                                        chatMessages = chatMessages + ChatMessage("ai", reply)
-                                                    } catch (e: Exception) {
-                                                        val bal = summaryData?.totalBalance ?: 0.0
+                                                        val reply = if (res.isSuccessful) {
+                                                            res.body()?.get("ai_response")
+                                                        } else {
+                                                            aiChatError = "Cloud AI returned HTTP ${res.code()}; showing local data reply."
+                                                            null
+                                                        }
                                                         chatMessages = chatMessages + ChatMessage(
                                                             "ai",
-                                                            if (!hasTxs) "Welcome ${currentUser!!.name}! Your account is fresh. Tap '+ Add' to record your first income or expense!"
-                                                            else "AI Analysis: Based on your balance of ${CurrencyManager.format(bal)}, your spending looks healthy. Keep logging transactions!"
+                                                            reply ?: FirebaseRepository.answerChatOfflineFallback(
+                                                                userName = currentUser!!.name,
+                                                                query = query,
+                                                                summary = summaryData,
+                                                                history = chatMessages
+                                                            )
                                                         )
+                                                    } catch (_: Exception) {
+                                                        aiChatError = "Backend unreachable; answered using your synced Firestore data."
+                                                        chatMessages = chatMessages + ChatMessage(
+                                                            "ai",
+                                                            FirebaseRepository.answerChatOfflineFallback(
+                                                                userName = currentUser!!.name,
+                                                                query = query,
+                                                                summary = summaryData,
+                                                                history = chatMessages
+                                                            )
+                                                        )
+                                                    } finally {
+                                                        isAiChatLoading = false
                                                     }
                                                 }
                                             }
@@ -359,6 +428,67 @@ class MainActivity : ComponentActivity() {
                                             ).show()
                                         }
                                     }
+                                },
+                                onImportClick = { showImportTxDialog = true }
+                            )
+                        }
+
+                        if (showImportTxDialog) {
+                            ImportTransactionsDialog(
+                                onDismiss = { showImportTxDialog = false },
+                                onConfirmImport = { validRows ->
+                                    coroutineScope.launch {
+                                        val user = currentUser
+                                        if (user == null) {
+                                            showImportTxDialog = false
+                                            return@launch
+                                        }
+                                        val batchResult = FirebaseRepository.addTransactionsBatch(
+                                            userEmail = user.email,
+                                            items = validRows
+                                        )
+                                        showImportTxDialog = false
+                                        if (batchResult.savedCount == 0) {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Failed to import transactions. Check your connection.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            return@launch
+                                        }
+                                        val msg = if (batchResult.failedCount == 0) {
+                                            "Imported ${batchResult.savedCount} transactions."
+                                        } else {
+                                            "Imported ${batchResult.savedCount} transactions (${batchResult.failedCount} failed)."
+                                        }
+                                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+
+                                        val res = FirebaseRepository.getDashboardDataResult(user)
+                                        res.onSuccess { updated ->
+                                            summaryData = updated
+                                            val importedExpenseCategories = validRows
+                                                .filter { it.type.equals("expense", ignoreCase = true) }
+                                                .groupBy { it.category }
+                                            for ((cat, rowsInCat) in importedExpenseCategories) {
+                                                val totalInCat = rowsInCat.sumOf { it.amount }
+                                                FirebaseRepository.evaluateSpendingAlert(cat, totalInCat, "expense", updated)
+                                                    ?.let { (alertTitle, alertBody) ->
+                                                        NotificationHelper.showNotification(
+                                                            context = this@MainActivity,
+                                                            title = alertTitle,
+                                                            body = alertBody,
+                                                            channelId = NotificationHelper.CHANNEL_SPENDING_ALERTS
+                                                        )
+                                                    }
+                                            }
+                                        }.onFailure {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Imported, but refresh failed. Tap again to sync.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
                                 }
                             )
                         }
@@ -424,6 +554,61 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
+                        if (showAddEditSavingsDialog) {
+                            AddEditSavingsDialog(
+                                existing = editingSavingsRecord,
+                                onDismiss = {
+                                    showAddEditSavingsDialog = false
+                                    editingSavingsRecord = null
+                                },
+                                onConfirm = { title, amount, date ->
+                                    val target = editingSavingsRecord
+                                    showAddEditSavingsDialog = false
+                                    editingSavingsRecord = null
+                                    coroutineScope.launch {
+                                        val user = currentUser ?: return@launch
+                                        val ok = if (target == null) {
+                                            FirebaseRepository.addSavingsRecord(user.email, title, amount, date)
+                                        } else {
+                                            FirebaseRepository.updateSavingsRecord(user.email, target.id, title, amount, date)
+                                        }
+                                        if (!ok) {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Failed to save savings record. Check your connection.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            return@launch
+                                        }
+                                        refreshData(user)
+                                    }
+                                }
+                            )
+                        }
+
+                        if (showSavingsGoalDialog) {
+                            SavingsGoalDialog(
+                                currentGoal = summaryData?.monthlySavingsGoal ?: 0.0,
+                                onDismiss = { showSavingsGoalDialog = false },
+                                onSave = { goal ->
+                                    showSavingsGoalDialog = false
+                                    coroutineScope.launch {
+                                        val user = currentUser ?: return@launch
+                                        val ok = FirebaseRepository.saveMonthlySavingsGoal(user.email, goal)
+                                        if (!ok) {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Failed to save monthly savings goal.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            return@launch
+                                        }
+                                        refreshData(user)
+                                    }
+                                }
+                            )
+                        }
+
                         if (showLogoutConfirmDialog) {
                             AlertDialog(
                                 onDismissRequest = { showLogoutConfirmDialog = false },
@@ -465,8 +650,12 @@ class MainActivity : ComponentActivity() {
     private fun generateLocalReportFallback(user: User, summary: DashboardSummaryResponse?, onDone: (FinancialReport) -> Unit) {
         val income = summary?.totalIncome ?: 0.0
         val expenses = summary?.totalExpenses ?: 0.0
-        val netSavings = income - expenses
-        val savingsRate = if (income > 0) (netSavings / income) * 100 else 0.0
+        val remainingBalance = income - expenses
+        val actualMonthlySavings = summary?.actualMonthlySavings ?: 0.0
+        val totalAccumulatedSavings = summary?.totalAccumulatedSavings ?: 0.0
+        val monthlyGoal = summary?.monthlySavingsGoal ?: 0.0
+        val savStatus = summary?.healthScore?.savingsBehaviourStatus ?: "Unavailable"
+        val savingsRate = if (savStatus == "Available") (summary?.healthScore?.savingsRatePct ?: 0.0) else 0.0
         val txCount = summary?.recentTransactions?.size ?: 0
         val rep = FinancialReport(
             reportId = "MM-REP-${System.currentTimeMillis() % 100000}",
@@ -476,11 +665,15 @@ class MainActivity : ComponentActivity() {
             executiveSummary = ExecutiveSummary(
                 totalIncome = income,
                 totalExpenses = expenses,
-                netSavings = netSavings,
+                netSavings = remainingBalance,
                 savingsRatePercent = savingsRate,
-                healthScore = if (txCount == 0) 100 else (summary?.healthScore?.score ?: 85),
-                healthRating = if (txCount == 0) "New Account" else (summary?.healthScore?.rating ?: "Good"),
-                forecastedMonthEndSpend = summary?.forecast?.predictedTotal ?: expenses
+                healthScore = if (txCount == 0 && !(summary?.hasSavingsRecords ?: false)) 100 else (summary?.healthScore?.score ?: 85),
+                healthRating = if (txCount == 0 && !(summary?.hasSavingsRecords ?: false)) "New Account" else (summary?.healthScore?.rating ?: "Good"),
+                forecastedMonthEndSpend = summary?.forecast?.predictedTotal ?: expenses,
+                actualMonthlySavings = actualMonthlySavings,
+                totalAccumulatedSavings = totalAccumulatedSavings,
+                monthlySavingsGoal = monthlyGoal,
+                savingsBehaviourStatus = savStatus
             ),
             topSpendingCategories = (summary?.recentTransactions
                 ?.filter { it.type.equals("expense", ignoreCase = true) }
@@ -499,10 +692,10 @@ class MainActivity : ComponentActivity() {
                 BudgetAdherence(it.category, it.limit, it.spent, it.limit - it.spent, if (it.spent <= it.limit) "Within Budget" else "Exceeded")
             } ?: emptyList(),
             transactionCount = txCount,
-            aiVerdict = if (txCount == 0)
-                "Welcome to MoneyMind! Your account is brand new. Record income or expenses using the '+ Add' button."
+            aiVerdict = if (txCount == 0 && !(summary?.hasSavingsRecords ?: false))
+                "Welcome to MoneyMind! Your account is brand new. Record income, expenses, or savings."
             else
-                "Synced with Cloud Firestore. Total net balance is ${CurrencyManager.format(netSavings)}. Continue logging transactions daily."
+                "Remaining balance is ${CurrencyManager.format(remainingBalance)}. ${if (savStatus == "Available") "Actual monthly savings: ${CurrencyManager.format(actualMonthlySavings)} (${String.format(Locale.US, "%.1f%%", savingsRate)})." else "No actual savings recorded this month (Savings Behaviour: Unavailable)."}"
         )
         onDone(rep)
     }

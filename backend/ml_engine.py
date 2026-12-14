@@ -104,33 +104,20 @@ class FinancialMLEngine:
             "trend": "projected"
         }
 
-    def detect_anomalies(self, transactions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def detect_anomalies(self, transactions: List[Dict[str, Any]], currency_symbol: str = "RM") -> List[Dict[str, Any]]:
         """
         Detect unusually high spending transactions using IsolationForest or IQR statistics.
+        Requires at least 4 expense transactions so alerts are backed by sufficient history.
         """
-        expense_txs = [t for t in transactions if t.get("type", "").lower() == "expense"]
+        expense_txs = [t for t in transactions if t.get("type", "").lower() == "expense" and float(t.get("amount", 0)) > 0]
         if len(expense_txs) < 4:
-            # Fallback simple threshold for tiny sample
-            amounts = [float(t.get("amount", 0)) for t in expense_txs]
-            avg = sum(amounts) / max(1, len(amounts))
-            anomalies = []
-            for t in expense_txs:
-                amt = float(t.get("amount", 0))
-                if amt > avg * 2.2 and amt > 100:
-                    anomalies.append({
-                        "id": t.get("id"),
-                        "title": t.get("title", "Transaction"),
-                        "amount": amt,
-                        "category": t.get("category", "General"),
-                        "date": t.get("date"),
-                        "severity": "HIGH" if amt > avg * 3.5 else "MEDIUM",
-                        "reason": f"Unusually high spending: {round(amt / max(1, avg), 1)}x higher than average transaction"
-                    })
-            return anomalies
+            return []
 
         if self.ml_ready:
             try:
                 amounts = np.array([float(t.get("amount", 0)) for t in expense_txs]).reshape(-1, 1)
+                if float(np.std(amounts)) == 0.0:
+                    return []
                 # Fit IsolationForest
                 iso = IsolationForest(contamination=0.15, random_state=42)
                 preds = iso.fit_predict(amounts)
@@ -144,7 +131,7 @@ class FinancialMLEngine:
                 for idx, pred in enumerate(preds):
                     amt = float(expense_txs[idx].get("amount", 0))
                     # Flag if isolation forest marked as -1 AND exceeds upper quartile/avg
-                    if pred == -1 and amt > max(avg_amount, upper_bound * 0.9):
+                    if pred == -1 and amt > max(avg_amount * 1.5, upper_bound):
                         detected.append({
                             "id": expense_txs[idx].get("id"),
                             "title": expense_txs[idx].get("title", "Transaction"),
@@ -152,7 +139,7 @@ class FinancialMLEngine:
                             "category": expense_txs[idx].get("category", "General"),
                             "date": expense_txs[idx].get("date"),
                             "severity": "HIGH" if amt > avg_amount * 3 else "MEDIUM",
-                            "reason": f"ML detected anomaly: Transaction of ${amt:.2f} is significantly above normal cluster"
+                            "reason": f"ML detected anomaly: {currency_symbol}{amt:,.2f} is significantly above your normal spending cluster (avg {currency_symbol}{avg_amount:,.2f})."
                         })
                 return detected
             except Exception:
@@ -164,6 +151,8 @@ class FinancialMLEngine:
         q1 = amounts[mid // 2]
         q3 = amounts[mid + (mid // 2)]
         iqr = q3 - q1
+        if iqr <= 0:
+            return []
         cutoff = q3 + 1.5 * iqr
         
         results = []
@@ -177,56 +166,98 @@ class FinancialMLEngine:
                     "category": t.get("category", "General"),
                     "date": t.get("date"),
                     "severity": "HIGH" if amt > cutoff * 1.5 else "MEDIUM",
-                    "reason": f"Statistical outlier: Exceeds 1.5x Interquartile Range (${cutoff:.2f})"
+                    "reason": f"Statistical outlier: {currency_symbol}{amt:,.2f} exceeds 1.5x IQR threshold ({currency_symbol}{cutoff:,.2f})."
                 })
         return results
 
-    def calculate_financial_health_score(self, income: float, expenses: float, budgets: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def calculate_financial_health_score(
+        self,
+        income: float,
+        expenses: float,
+        budgets: List[Dict[str, Any]],
+        actual_monthly_savings: float = 0.0,
+        monthly_income: Optional[float] = None,
+        has_savings_records: bool = False,
+    ) -> Dict[str, Any]:
         """
         Calculates a 0-100 financial health score based on:
-        - Savings Rate (Target 20%+) -> 40 points
-        - Budget Adherence (within limits) -> 35 points
-        - Expense to Income Ratio (Needs vs Wants) -> 25 points
+        - Savings Behaviour (Actual Monthly Savings / Monthly Income, 40% weight when available)
+        - Budget Control (within limits, 35% weight)
+        - Expense-to-Income Ratio (25% weight)
+        If no actual savings records exist, Savings Behaviour is marked Unavailable
+        rather than assuming remaining balance was saved.
         """
-        if income <= 0:
-            return {"score": 50, "rating": "Fair", "breakdown": {"savings": 10, "budget": 20, "ratio": 20}}
+        eff_monthly_income = float(income if monthly_income is None else monthly_income)
+        has_actual_savings = bool(has_savings_records)
 
-        net_savings = income - expenses
-        savings_rate = (net_savings / income) if income > 0 else 0
-
-        # Score savings (up to 40 pts)
-        if savings_rate >= 0.30:
-            savings_score = 40
-        elif savings_rate >= 0.20:
-            savings_score = 35
-        elif savings_rate >= 0.10:
-            savings_score = 25
-        elif savings_rate > 0:
-            savings_score = 15
+        if has_actual_savings and eff_monthly_income > 0:
+            savings_rate_pct = (float(actual_monthly_savings) / eff_monthly_income) * 100.0
+            if savings_rate_pct >= 20.0:
+                savings_behaviour_score: Optional[int] = 100
+            elif savings_rate_pct >= 15.0:
+                savings_behaviour_score = 90
+            elif savings_rate_pct >= 10.0:
+                savings_behaviour_score = 75
+            elif savings_rate_pct >= 5.0:
+                savings_behaviour_score = 50
+            elif savings_rate_pct >= 1.0:
+                savings_behaviour_score = 25
+            else:
+                savings_behaviour_score = 0
+            savings_behaviour_status = "Available"
         else:
-            savings_score = 5
+            savings_rate_pct = 0.0
+            savings_behaviour_score = None
+            savings_behaviour_status = "Unavailable"
 
-        # Score budgets (up to 35 pts)
+        # Brand new account with no activity at all
+        if income <= 0 and expenses <= 0 and not has_actual_savings:
+            return {
+                "score": 100,
+                "rating": "New Account",
+                "savings_rate_pct": 0.0,
+                "savings_behaviour_score": None,
+                "savings_behaviour_status": "Unavailable",
+                "breakdown": {
+                    "savings_discipline": 0,
+                    "budget_control": 35,
+                    "expense_ratio": 25,
+                },
+            }
+
+        # Budget Control (0-100 scale, 35% weight)
         total_budget_limit = sum(float(b.get("limit", 0)) for b in budgets)
         if total_budget_limit > 0:
-            adherence = max(0, 1.0 - max(0, (expenses - total_budget_limit) / total_budget_limit))
-            budget_score = round(adherence * 35)
+            adherence = max(0.0, 1.0 - max(0.0, (expenses - total_budget_limit) / total_budget_limit))
+            budget_100 = round(adherence * 100.0)
         else:
-            budget_score = 25
+            budget_100 = 70
 
-        # Score ratio (up to 25 pts)
-        expense_ratio = expenses / income
-        if expense_ratio <= 0.60:
-            ratio_score = 25
-        elif expense_ratio <= 0.80:
-            ratio_score = 20
-        elif expense_ratio <= 1.0:
-            ratio_score = 12
+        # Expense-to-Income Ratio (0-100 scale, 25% weight)
+        if income <= 0:
+            ratio_100 = 100 if expenses <= 0 else 16
         else:
-            ratio_score = 4
+            expense_ratio = expenses / income
+            if expense_ratio <= 0.60:
+                ratio_100 = 100
+            elif expense_ratio <= 0.80:
+                ratio_100 = 80
+            elif expense_ratio <= 1.0:
+                ratio_100 = 48
+            else:
+                ratio_100 = 16
 
-        total_score = min(100, max(0, savings_score + budget_score + ratio_score))
-        
+        budget_weighted = round((budget_100 / 100.0) * 35.0)
+        ratio_weighted = round((ratio_100 / 100.0) * 25.0)
+
+        if savings_behaviour_score is not None:
+            savings_weighted = round((savings_behaviour_score / 100.0) * 40.0)
+            total_score = min(100, max(0, savings_weighted + budget_weighted + ratio_weighted))
+        else:
+            savings_weighted = 0
+            # Re-normalize across the two available components (35 + 25 = 60)
+            total_score = min(100, max(0, round(((budget_100 * 0.35) + (ratio_100 * 0.25)) / 0.60)))
+
         if total_score >= 85:
             rating = "Excellent"
         elif total_score >= 70:
@@ -239,12 +270,14 @@ class FinancialMLEngine:
         return {
             "score": total_score,
             "rating": rating,
-            "savings_rate_pct": round(savings_rate * 100, 1),
+            "savings_rate_pct": round(savings_rate_pct, 1),
+            "savings_behaviour_score": savings_behaviour_score,
+            "savings_behaviour_status": savings_behaviour_status,
             "breakdown": {
-                "savings_discipline": savings_score,
-                "budget_control": budget_score,
-                "expense_ratio": ratio_score
-            }
+                "savings_discipline": savings_weighted,
+                "budget_control": budget_weighted,
+                "expense_ratio": ratio_weighted,
+            },
         }
 
 

@@ -125,11 +125,18 @@ object ReportPdfExporter {
             canvas.drawText("Executive Summary", margin, y, sectionPaint)
             y += 10f
 
+            val savingsRateText = if (summary.savingsBehaviourStatus == "Available") {
+                String.format(Locale.US, "%.1f%%", summary.savingsRatePercent)
+            } else {
+                "Unavailable"
+            }
             val summaryRows = listOf(
                 "Total Income" to formatMoney(summary.totalIncome),
                 "Total Expenses" to formatMoney(summary.totalExpenses),
-                "Net Savings" to formatMoney(summary.netSavings),
-                "Savings Rate" to String.format(Locale.US, "%.1f%%", summary.savingsRatePercent),
+                "Remaining Balance" to formatMoney(summary.netSavings),
+                "Actual Savings (This Month)" to formatMoney(summary.actualMonthlySavings),
+                "Total Accumulated Savings" to formatMoney(summary.totalAccumulatedSavings),
+                "Actual Savings Rate" to savingsRateText,
                 "Financial Health Score" to "${summary.healthScore}/100 (${summary.healthRating})",
                 "Forecasted Month-End Spend" to formatMoney(summary.forecastedMonthEndSpend),
                 "Transactions Recorded" to report.transactionCount.toString()

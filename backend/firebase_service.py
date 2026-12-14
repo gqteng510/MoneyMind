@@ -4,8 +4,11 @@ Integrates Firebase Authentication & Cloud Firestore database with
 live Google Cloud Firestore REST API and resilient local caching.
 """
 
+import contextvars
 import os
 import json
+import time
+import uuid
 import urllib.request
 import urllib.error
 from typing import Optional, Dict, Any, List
@@ -14,6 +17,10 @@ FIREBASE_PROJECT_ID = "loginregister-34c03"
 FIREBASE_API_KEY = "AIzaSyClreBoPuMdnKCeMKxpYGtg5hOts1bx4O8"
 FIRESTORE_BASE_URL = f"https://firestore.googleapis.com/v1/projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents"
 
+_request_id_token: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "moneymind_request_id_token", default=None
+)
+
 class FirebaseDataService:
     def __init__(self):
         self.firebase_active = True
@@ -21,11 +28,18 @@ class FirebaseDataService:
         self._load_local_data()
         print(f"[MoneyMind] Firebase connected to project '{FIREBASE_PROJECT_ID}' via Cloud Firestore.")
 
+    def set_request_id_token(self, id_token: Optional[str]) -> None:
+        _request_id_token.set(id_token)
+
     def _firestore_request(self, endpoint: str, method: str = "GET", body: Optional[Dict] = None) -> Optional[Dict]:
-        url = f"{FIRESTORE_BASE_URL}/{endpoint}?key={FIREBASE_API_KEY}"
+        sep = "&" if "?" in endpoint else "?"
+        url = f"{FIRESTORE_BASE_URL}/{endpoint}{sep}key={FIREBASE_API_KEY}"
         try:
             req_data = json.dumps(body).encode("utf-8") if body else None
             headers = {"Content-Type": "application/json"} if req_data else {}
+            tok = _request_id_token.get()
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
             req = urllib.request.Request(url, data=req_data, headers=headers, method=method)
             with urllib.request.urlopen(req, timeout=5) as resp:
                 if resp.status in (200, 201):
@@ -35,11 +49,92 @@ class FirebaseDataService:
             pass
         return None
 
+    def verify_id_token(self, id_token: str) -> Optional[str]:
+        """Verify a Firebase Auth ID token via Identity Toolkit and return the verified email."""
+        token = (id_token or "").strip()
+        if not token:
+            return None
+        url = f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={FIREBASE_API_KEY}"
+        try:
+            req_data = json.dumps({"idToken": token}).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=req_data,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    users = data.get("users") or []
+                    if users and users[0].get("email"):
+                        return str(users[0]["email"]).lower().strip()
+        except Exception:
+            pass
+        return None
+
+    def _firestore_query(self, collection: str, user_email: str) -> Optional[List[Dict[str, Any]]]:
+        url = f"{FIRESTORE_BASE_URL}:runQuery?key={FIREBASE_API_KEY}"
+        body = {
+            "structuredQuery": {
+                "from": [{"collectionId": collection}],
+                "where": {
+                    "fieldFilter": {
+                        "field": {"fieldPath": "user_email"},
+                        "op": "EQUAL",
+                        "value": {"stringValue": user_email.lower().strip()}
+                    }
+                }
+            }
+        }
+        try:
+            req_data = json.dumps(body).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+            tok = _request_id_token.get()
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+            req = urllib.request.Request(
+                url,
+                data=req_data,
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                if resp.status == 200:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                    docs = []
+                    for item in raw:
+                        doc = item.get("document")
+                        if doc and "fields" in doc:
+                            docs.append(doc)
+                    return docs
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _field_str(fields: Dict[str, Any], key: str, default: str = "") -> str:
+        val = fields.get(key, {})
+        if "stringValue" in val:
+            return str(val["stringValue"])
+        return default
+
+    @staticmethod
+    def _field_num(fields: Dict[str, Any], key: str, default: float = 0.0) -> float:
+        val = fields.get(key, {})
+        if "doubleValue" in val:
+            return float(val["doubleValue"])
+        if "integerValue" in val:
+            return float(val["integerValue"])
+        return default
+
     def _load_local_data(self):
         if os.path.exists(self.data_store_file):
             try:
                 with open(self.data_store_file, "r") as f:
                     self.local_db = json.load(f)
+                    if "savings" not in self.local_db:
+                        self.local_db["savings"] = []
                     return
             except Exception:
                 pass
@@ -53,6 +148,7 @@ class FirebaseDataService:
                     "email": "demo@moneymind.com",
                     "password": "password123",
                     "total_income": 4500.0,
+                    "monthly_savings_goal": 0.0,
                     "created_at": "2026-09-01T08:00:00"
                 }
             },
@@ -69,7 +165,8 @@ class FirebaseDataService:
                 {"id": "b_3", "user_email": "demo@moneymind.com", "category": "Bills & Utilities", "limit": 250.0, "spent": 145.0, "color": "#6BCB77"},
                 {"id": "b_4", "user_email": "demo@moneymind.com", "category": "Transportation", "limit": 200.0, "spent": 95.0, "color": "#FFD93D"},
                 {"id": "b_5", "user_email": "demo@moneymind.com", "category": "Entertainment", "limit": 150.0, "spent": 35.0, "color": "#9D4EDD"}
-            ]
+            ],
+            "savings": []
         }
         self._save_local_data()
 
@@ -135,6 +232,23 @@ class FirebaseDataService:
 
     def get_user_transactions(self, user_email: str) -> List[Dict[str, Any]]:
         clean_email = user_email.lower().strip()
+        cloud_docs = self._firestore_query("transactions", clean_email)
+        if cloud_docs is not None:
+            txs = []
+            for doc in cloud_docs:
+                f = doc.get("fields", {})
+                doc_id = doc.get("name", "").rsplit("/", 1)[-1]
+                txs.append({
+                    "id": self._field_str(f, "id", doc_id),
+                    "user_email": self._field_str(f, "user_email", clean_email),
+                    "title": self._field_str(f, "title", "Transaction"),
+                    "amount": self._field_num(f, "amount", 0.0),
+                    "type": self._field_str(f, "type", "expense"),
+                    "category": self._field_str(f, "category", "General"),
+                    "date": self._field_str(f, "date", ""),
+                })
+            txs.sort(key=lambda t: t.get("date", ""), reverse=True)
+            return txs
         return [t for t in self.local_db["transactions"] if t.get("user_email") == clean_email]
 
     def add_transaction(self, user_email: str, title: str, amount: float, tx_type: str, category: str, date: str) -> Dict[str, Any]:
@@ -195,6 +309,28 @@ class FirebaseDataService:
 
     def get_user_budgets(self, user_email: str) -> List[Dict[str, Any]]:
         clean_email = user_email.lower().strip()
+        cloud_docs = self._firestore_query("budgets", clean_email)
+        if cloud_docs is not None:
+            txs = self.get_user_transactions(clean_email)
+            budgets = []
+            for doc in cloud_docs:
+                f = doc.get("fields", {})
+                doc_id = doc.get("name", "").rsplit("/", 1)[-1]
+                cat = self._field_str(f, "category", "")
+                spent = sum(
+                    float(t.get("amount", 0))
+                    for t in txs
+                    if t.get("type", "").lower() == "expense" and t.get("category", "").lower() == cat.lower()
+                )
+                budgets.append({
+                    "id": self._field_str(f, "id", doc_id),
+                    "user_email": clean_email,
+                    "category": cat,
+                    "limit": self._field_num(f, "limit", 500.0),
+                    "spent": round(spent, 2),
+                    "color": self._field_str(f, "color", "#4D96FF"),
+                })
+            return budgets
         return [b for b in self.local_db["budgets"] if b.get("user_email") == clean_email]
 
     def update_or_create_budget(self, user_email: str, category: str, limit: float, color: str = "#4D96FF") -> Dict[str, Any]:
@@ -244,6 +380,131 @@ class FirebaseDataService:
         self._firestore_request(f"budgets/{b_id}", method="PATCH", body=b_doc)
         self._save_local_data()
         return new_budget
+
+    def get_user_savings(self, user_email: str) -> List[Dict[str, Any]]:
+        clean_email = user_email.lower().strip()
+        cloud_docs = self._firestore_query("savings", clean_email)
+        if cloud_docs is not None:
+            records = []
+            for doc in cloud_docs:
+                f = doc.get("fields", {})
+                doc_id = doc.get("name", "").rsplit("/", 1)[-1]
+                records.append({
+                    "id": self._field_str(f, "id", doc_id),
+                    "user_email": clean_email,
+                    "title": self._field_str(f, "title", "Savings"),
+                    "amount": self._field_num(f, "amount", 0.0),
+                    "date": self._field_str(f, "date", ""),
+                    "timestamp": int(self._field_num(f, "timestamp", 0)),
+                })
+            records.sort(key=lambda s: (s.get("date", ""), s.get("timestamp", 0)), reverse=True)
+            return records
+        local_savings = [
+            s for s in self.local_db.get("savings", [])
+            if s.get("user_email", "").lower().strip() == clean_email
+        ]
+        local_savings.sort(key=lambda s: (s.get("date", ""), s.get("timestamp", 0)), reverse=True)
+        return local_savings
+
+    def add_savings_record(self, user_email: str, title: str, amount: float, date: str) -> Dict[str, Any]:
+        clean_email = user_email.lower().strip()
+        now_ms = int(time.time() * 1000)
+        sav_id = f"sav_{now_ms}_{uuid.uuid4().hex[:6]}"
+        record = {
+            "id": sav_id,
+            "user_email": clean_email,
+            "title": title.strip(),
+            "amount": float(amount),
+            "date": date,
+            "timestamp": now_ms,
+        }
+        self.local_db.setdefault("savings", []).insert(0, record)
+        sav_doc = {
+            "fields": {
+                "id": {"stringValue": sav_id},
+                "user_email": {"stringValue": clean_email},
+                "title": {"stringValue": title.strip()},
+                "amount": {"doubleValue": float(amount)},
+                "date": {"stringValue": date},
+                "timestamp": {"integerValue": str(now_ms)},
+            }
+        }
+        self._firestore_request(f"savings/{sav_id}", method="PATCH", body=sav_doc)
+        self._save_local_data()
+        return record
+
+    def update_savings_record(self, user_email: str, savings_id: str, title: str, amount: float, date: str) -> Optional[Dict[str, Any]]:
+        clean_email = user_email.lower().strip()
+        cloud_doc = self._firestore_request(f"savings/{savings_id}")
+        if cloud_doc and "fields" in cloud_doc:
+            owner = self._field_str(cloud_doc["fields"], "user_email", "").lower().strip()
+            if owner and owner != clean_email:
+                return None
+
+        now_ms = int(time.time() * 1000)
+        updated = {
+            "id": savings_id,
+            "user_email": clean_email,
+            "title": title.strip(),
+            "amount": float(amount),
+            "date": date,
+            "timestamp": now_ms,
+        }
+        for s in self.local_db.setdefault("savings", []):
+            if s.get("id") == savings_id:
+                if s.get("user_email", "").lower().strip() != clean_email:
+                    return None
+                s.update(updated)
+                break
+
+        sav_doc = {
+            "fields": {
+                "id": {"stringValue": savings_id},
+                "user_email": {"stringValue": clean_email},
+                "title": {"stringValue": title.strip()},
+                "amount": {"doubleValue": float(amount)},
+                "date": {"stringValue": date},
+                "timestamp": {"integerValue": str(now_ms)},
+            }
+        }
+        self._firestore_request(f"savings/{savings_id}", method="PATCH", body=sav_doc)
+        self._save_local_data()
+        return updated
+
+    def delete_savings_record(self, user_email: str, savings_id: str) -> bool:
+        clean_email = user_email.lower().strip()
+        cloud_doc = self._firestore_request(f"savings/{savings_id}")
+        if cloud_doc and "fields" in cloud_doc:
+            owner = self._field_str(cloud_doc["fields"], "user_email", "").lower().strip()
+            if owner and owner != clean_email:
+                return False
+
+        before_len = len(self.local_db.get("savings", []))
+        self.local_db["savings"] = [
+            s for s in self.local_db.get("savings", [])
+            if not (s.get("id") == savings_id and s.get("user_email", "").lower().strip() == clean_email)
+        ]
+        self._firestore_request(f"savings/{savings_id}", method="DELETE")
+        self._save_local_data()
+        return cloud_doc is not None or len(self.local_db["savings"]) < before_len
+
+    def get_monthly_savings_goal(self, user_email: str) -> float:
+        clean_email = user_email.lower().strip()
+        cloud_doc = self._firestore_request(f"users/{clean_email}")
+        if cloud_doc and "fields" in cloud_doc:
+            return max(0.0, self._field_num(cloud_doc["fields"], "monthly_savings_goal", 0.0))
+        user = self.local_db.get("users", {}).get(clean_email)
+        return max(0.0, float(user.get("monthly_savings_goal", 0.0))) if user else 0.0
+
+    def set_monthly_savings_goal(self, user_email: str, goal: float) -> float:
+        clean_email = user_email.lower().strip()
+        clean_goal = max(0.0, float(goal))
+        if clean_email in self.local_db.get("users", {}):
+            self.local_db["users"][clean_email]["monthly_savings_goal"] = clean_goal
+            self._save_local_data()
+        body = {"fields": {"monthly_savings_goal": {"doubleValue": clean_goal}}}
+        self._firestore_request(f"users/{clean_email}?updateMask.fieldPaths=monthly_savings_goal", method="PATCH", body=body)
+        return clean_goal
 
     def get_user_fcm_token(self, user_email: str) -> Optional[str]:
         clean_email = user_email.lower().strip()

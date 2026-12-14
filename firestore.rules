@@ -1,8 +1,41 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if true;
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function isOwnerEmail(emailValue) {
+      return isSignedIn() && request.auth.token.email == emailValue;
+    }
+
+    // User profiles are keyed by lowercase email
+    match /users/{userEmail} {
+      allow read, write: if isOwnerEmail(userEmail);
+    }
+
+    // Transactions belong strictly to the authenticated user's email
+    match /transactions/{txId} {
+      allow read, delete: if isOwnerEmail(resource.data.user_email);
+      allow create: if isOwnerEmail(request.resource.data.user_email);
+      allow update: if isOwnerEmail(resource.data.user_email)
+        && isOwnerEmail(request.resource.data.user_email);
+    }
+
+    // Budgets belong strictly to the authenticated user's email
+    match /budgets/{budgetId} {
+      allow read, delete: if isOwnerEmail(resource.data.user_email);
+      allow create: if isOwnerEmail(request.resource.data.user_email);
+      allow update: if isOwnerEmail(resource.data.user_email)
+        && isOwnerEmail(request.resource.data.user_email);
+    }
+
+    // Savings records belong strictly to the authenticated user's email
+    match /savings/{savingsId} {
+      allow read, delete: if isOwnerEmail(resource.data.user_email);
+      allow create: if isOwnerEmail(request.resource.data.user_email);
+      allow update: if isOwnerEmail(resource.data.user_email)
+        && isOwnerEmail(request.resource.data.user_email);
     }
   }
 }

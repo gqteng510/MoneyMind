@@ -15,7 +15,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,12 +40,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.moneymind.app.data.model.FinancialReport
+import com.moneymind.app.data.model.SavingsRecord
 import com.moneymind.app.notifications.NotificationHelper
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
 import com.moneymind.app.utils.CurrencyUnit
 import com.moneymind.app.utils.ReportPdfExporter
+import com.moneymind.app.utils.TransactionImportPreview
+import com.moneymind.app.utils.TransactionImportUtils
+import com.moneymind.app.utils.ValidImportedTransaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 private fun formatCentDigits(digits: String): String {
@@ -204,7 +215,8 @@ private fun CategoryGridSelector(
 @Composable
 fun AddTransactionDialog(
     onDismiss: () -> Unit,
-    onConfirm: (title: String, amount: Double, type: String, category: String) -> Unit
+    onConfirm: (title: String, amount: Double, type: String, category: String) -> Unit,
+    onImportClick: (() -> Unit)? = null
 ) {
     var title by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
@@ -224,12 +236,43 @@ fun AddTransactionDialog(
                     .padding(20.dp)
                     .fillMaxWidth()
             ) {
-                Text(
-                    text = "Add Transaction",
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Add Transaction",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                    if (onImportClick != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onImportClick()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, AccentGold.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.UploadFile,
+                                contentDescription = "Import Transactions",
+                                tint = GoldLight,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Import CSV/Excel",
+                                color = GoldLight,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(16.dp))
 
                 // Type Toggle (Expense / Income)
@@ -484,9 +527,25 @@ fun ReportSummaryDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Net Savings Rate", color = TextSecondary, fontSize = 13.sp)
+                        Text("Remaining Balance", color = TextSecondary, fontSize = 13.sp)
                         Text(
-                            String.format(Locale.US, "%.1f%%", report.executiveSummary.savingsRatePercent),
+                            CurrencyManager.format(report.executiveSummary.netSavings),
+                            color = GoldLight,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Actual Savings (Month)", color = TextSecondary, fontSize = 13.sp)
+                        Text(
+                            if (report.executiveSummary.savingsBehaviourStatus == "Available") {
+                                "${CurrencyManager.format(report.executiveSummary.actualMonthlySavings)} (${String.format(Locale.US, "%.1f%%", report.executiveSummary.savingsRatePercent)})"
+                            } else {
+                                "Unavailable"
+                            },
                             color = AccentTeal,
                             fontWeight = FontWeight.Bold
                         )
@@ -718,6 +777,582 @@ fun CurrencyPickerDialog(
                     border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
                 ) {
                     Text("Close", color = TextSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ImportTransactionsDialog(
+    onDismiss: () -> Unit,
+    onConfirmImport: (List<ValidImportedTransaction>) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var preview by remember { mutableStateOf<TransactionImportPreview?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isErrorStatus by remember { mutableStateOf(false) }
+    var isParsing by remember { mutableStateOf(false) }
+    var isImporting by remember { mutableStateOf(false) }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isParsing = true
+        statusMessage = null
+        isErrorStatus = false
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                TransactionImportUtils.parseFromUri(context, uri)
+            }
+            isParsing = false
+            result.onSuccess { parsed ->
+                preview = parsed
+                if (parsed.validRows.isEmpty() && parsed.invalidRows.isEmpty()) {
+                    statusMessage = "The selected file contains no transaction rows."
+                    isErrorStatus = true
+                }
+            }.onFailure { err ->
+                preview = null
+                statusMessage = err.message ?: "Unable to read the selected file."
+                isErrorStatus = true
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = { if (!isImporting) onDismiss() }) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Import Transactions",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GoldLight
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Upload a .csv or .xlsx file with columns: Title, Amount, Category, Date",
+                    fontSize = 12.sp,
+                    color = TextSecondary,
+                    lineHeight = 16.sp
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            filePickerLauncher.launch(
+                                arrayOf(
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "application/csv",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "application/vnd.ms-excel",
+                                    "text/plain",
+                                    "*/*"
+                                )
+                            )
+                        },
+                        enabled = !isParsing && !isImporting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UploadFile,
+                            contentDescription = null,
+                            tint = DeepNavy,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isParsing) "Reading..." else "Select File",
+                            color = DeepNavy,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    TransactionImportUtils.saveSampleCsvTemplate(context)
+                                }
+                                res.onSuccess { location ->
+                                    statusMessage = "Sample CSV saved to $location"
+                                    isErrorStatus = false
+                                }.onFailure { err ->
+                                    statusMessage = err.message ?: "Failed to save sample CSV."
+                                    isErrorStatus = true
+                                }
+                            }
+                        },
+                        enabled = !isParsing && !isImporting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AccentTeal.copy(alpha = 0.6f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            tint = AccentTeal,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Sample CSV",
+                            color = AccentTeal,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (!statusMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = statusMessage!!,
+                        fontSize = 12.sp,
+                        color = if (isErrorStatus) DangerRed else AccentGreen,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background((if (isErrorStatus) DangerRed else AccentGreen).copy(alpha = 0.12f))
+                            .padding(10.dp)
+                    )
+                }
+
+                val currentPreview = preview
+                if (currentPreview != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "Preview: ${currentPreview.fileName}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AccentGreen.copy(alpha = 0.15f))
+                                .border(1.dp, AccentGreen.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Valid: ${currentPreview.validRows.size}",
+                                color = AccentGreen,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (currentPreview.invalidRows.isNotEmpty()) DangerRed.copy(alpha = 0.15f)
+                                    else ChipBackground
+                                )
+                                .border(
+                                    1.dp,
+                                    if (currentPreview.invalidRows.isNotEmpty()) DangerRed.copy(alpha = 0.4f)
+                                    else CardBorder,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Invalid: ${currentPreview.invalidRows.size}",
+                                color = if (currentPreview.invalidRows.isNotEmpty()) DangerRed else TextSecondary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+
+                    if (currentPreview.validRows.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Valid Transactions (${currentPreview.validRows.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AccentGreen
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 170.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(DeepNavy)
+                                .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            currentPreview.validRows.forEach { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CardDark)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.category} • ${item.date}",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = CurrencyManager.formatSigned(
+                                            item.amount,
+                                            isExpense = item.type != "income"
+                                        ),
+                                        color = if (item.type == "income") AccentGreen else GoldLight,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (currentPreview.invalidRows.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Rows Needing Correction (${currentPreview.invalidRows.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DangerRed
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 140.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(DeepNavy)
+                                .border(1.dp, DangerRed.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            currentPreview.invalidRows.forEach { bad ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(DangerRed.copy(alpha = 0.1f))
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = DangerRed,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Row ${bad.rowNumber}: ${bad.rawTitle.ifBlank { "(No Title)" }} • ${bad.rawAmount.ifBlank { "-" }} • ${bad.rawCategory.ifBlank { "-" }} • ${bad.rawDate.ifBlank { "-" }}",
+                                            color = TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = bad.reason,
+                                            color = DangerRed,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isImporting,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Text("Cancel Import", color = TextSecondary, fontSize = 12.sp)
+                    }
+                    Button(
+                        onClick = {
+                            val valid = currentPreview?.validRows ?: emptyList()
+                            if (valid.isNotEmpty() && !isImporting) {
+                                isImporting = true
+                                onConfirmImport(valid)
+                            }
+                        },
+                        enabled = (currentPreview?.validRows?.isNotEmpty() == true) && !isImporting && !isParsing,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
+                    ) {
+                        Text(
+                            text = if (isImporting) "Importing..." else "Confirm Import",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddEditSavingsDialog(
+    existing: SavingsRecord? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (title: String, amount: Double, date: String) -> Unit
+) {
+    val today = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    var title by remember { mutableStateOf(existing?.title ?: "") }
+    var amountDigits by remember {
+        mutableStateOf(
+            if (existing != null && existing.amount > 0) {
+                kotlin.math.round(existing.amount * 100.0).toLong().toString()
+            } else {
+                ""
+            }
+        )
+    }
+    var dateText by remember { mutableStateOf(existing?.date?.ifBlank { today } ?: today) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .fillMaxWidth()
+            ) {
+                Text(
+                    text = if (existing == null) "Add Savings" else "Edit Savings",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GoldLight
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Record intentional savings separately from expenses.",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = {
+                        title = it.replace("\n", "").replace("\r", "")
+                        errorText = null
+                    },
+                    label = { Text("Title (e.g. Emergency Fund)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                CentAmountTextField(
+                    digits = amountDigits,
+                    onDigitsChange = {
+                        amountDigits = it
+                        errorText = null
+                    },
+                    labelText = "Savings Amount (${CurrencyManager.code})"
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = dateText,
+                    onValueChange = {
+                        dateText = it.replace("\n", "").replace("\r", "").trim()
+                        errorText = null
+                    },
+                    label = { Text("Date (YYYY-MM-DD)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+
+                if (!errorText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(text = errorText!!, color = DangerRed, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val amt = (amountDigits.toLongOrNull() ?: 0L) / 100.0
+                            val validDate = try {
+                                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                                fmt.parse(dateText) != null && dateText.length == 10
+                            } catch (_: Exception) {
+                                false
+                            }
+                            when {
+                                title.isBlank() -> errorText = "Please enter a savings title."
+                                amt <= 0.0 -> errorText = "Please enter a positive savings amount."
+                                !validDate -> errorText = "Use YYYY-MM-DD date format (e.g. $today)."
+                                else -> onConfirm(title.trim(), amt, dateText)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold)
+                    ) {
+                        Text(
+                            text = if (existing == null) "Save" else "Update",
+                            color = DeepNavy,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SavingsGoalDialog(
+    currentGoal: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var goalDigits by remember {
+        mutableStateOf(
+            if (currentGoal > 0) kotlin.math.round(currentGoal * 100.0).toLong().toString() else ""
+        )
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Monthly Savings Goal",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = GoldLight
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Set your target savings amount for each month.",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                CentAmountTextField(
+                    digits = goalDigits,
+                    onDigitsChange = { goalDigits = it },
+                    labelText = "Monthly Goal (${CurrencyManager.code})"
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val goal = (goalDigits.toLongOrNull() ?: 0L) / 100.0
+                            if (goal >= 0.0) {
+                                onSave(goal)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold)
+                    ) {
+                        Text("Save Goal", color = DeepNavy, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

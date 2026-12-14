@@ -1,7 +1,9 @@
 package com.moneymind.app.data.remote
 
 import android.content.Context
+import com.moneymind.app.data.firebase.FirebaseRestClient
 import okhttp3.Dns
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -36,10 +38,23 @@ object RetrofitClient {
         }
     }
 
+    private val authInterceptor = Interceptor { chain ->
+        val token = FirebaseRestClient.currentSession?.idToken
+        val req = if (!token.isNullOrBlank()) {
+            chain.request().newBuilder()
+                .header("Authorization", "Bearer $token")
+                .build()
+        } else {
+            chain.request()
+        }
+        chain.proceed(req)
+    }
+
     private val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(ipv4FirstDns)
             .retryOnConnectionFailure(true)
+            .addInterceptor(authInterceptor)
             .addInterceptor(loggingInterceptor)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
