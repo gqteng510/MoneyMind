@@ -42,11 +42,11 @@ fun AiInsightScreen(
     val listState = rememberLazyListState()
 
     val quickPrompts = listOf(
-        "How much did I spend this month?",
+        "How can I improve my financial health next month?",
+        "What are the biggest problems with my spending habits?",
+        "How can I save more money?",
         "Which category do I spend the most on?",
-        "Am I still within my budget?",
-        "How close am I to my savings goal?",
-        "Why is my Financial Health Score?"
+        "Am I still within my budget?"
     )
 
     LaunchedEffect(chatMessages.size, isLoadingReply) {

@@ -390,6 +390,168 @@ class FinancialAdvisorAgent:
                         return target
         return None
 
+    def _detect_intent(self, q: str, context_cat: Optional[str]) -> str:
+        if any(w in q for w in ["hello", "hi ", "hey"]) or q in ("hi", "hello", "hey"):
+            return "greeting"
+        if any(w in q for w in ["afford", "can i buy", "purchase"]):
+            return "affordability"
+
+        # Advisory intents take priority over generic data keywords like "health" or "save"
+        if any(p in q for p in ["improve my savings", "savings behaviour", "savings behavior", "how can i save", "save more"]):
+            return "save_more_advice"
+        if any(p in q for p in ["improvement plan", "action plan", "focus on first", "focus on next month", "what should i focus"]):
+            return "action_plan"
+        if any(p in q for p in ["how can i improve", "improve my financial health", "improve my finances"]):
+            return "action_plan"
+        if any(p in q for p in ["biggest problem", "problems with my", "what is wrong", "why is my score low", "why is my financial health score low", "why is my financial health low"]):
+            return "diagnose_problems"
+        if any(p in q for p in ["overspend", "overspending", "reduce", "cut down", "cut back", "lower my"]):
+            return "reduce_expenses_advice"
+        if any(p in q for p in ["recommend", "suggestion", "suggestions", "advice", "tip", "tips", "what should i improve"]):
+            return "action_plan"
+
+        # Informational & analytical intents
+        if context_cat and any(w in q for w in ["left", "remaining", "budget", "spend", "spent", "how much"]):
+            return "category_status"
+        if any(w in q for w in ["compare", "last month", "previous month", "trend"]):
+            return "comparison"
+        if any(w in q for w in ["most", "highest", "top category", "biggest expense", "why are my expenses", "so high"]):
+            return "top_spending"
+        if any(w in q for w in ["forecast", "predict", "end of month", "projection", "how much will i spend"]):
+            return "forecast"
+        if any(w in q for w in ["budget", "exceeded", "limit", "limits", "within my budget"]):
+            return "budget_status"
+        if any(w in q for w in ["save", "saving", "savings", "goal", "target"]):
+            return "savings_status"
+        if any(w in q for w in ["score", "health", "rating"]):
+            return "health_score_info"
+        if any(w in q for w in ["spend", "spent", "balance", "income", "expense", "summary", "how much"]):
+            return "spending_overview"
+        return "fallback"
+
+    def _build_problem_findings(self, shared: Dict[str, Any], health_score: Dict[str, Any], cur: str) -> List[str]:
+        findings: List[str] = []
+        m_inc = float(shared["monthly_income"])
+        m_exp = float(shared["monthly_expenses"])
+        exceeded = shared.get("exceeded_budgets", [])
+        approaching = shared.get("approaching_budgets", [])
+        cat_changes = shared.get("category_changes", [])
+        sorted_cats = shared.get("sorted_categories", [])
+        actual_sav = float(shared.get("actual_monthly_savings", 0.0))
+        sav_goal = float(shared.get("monthly_savings_goal", 0.0))
+        has_sav = bool(shared.get("has_savings_records", False))
+        sav_status = health_score.get("savings_behaviour_status", "Unavailable")
+        sav_rate = float(health_score.get("savings_rate_pct", 0.0)) if has_sav else 0.0
+
+        if m_inc > 0 and m_exp > m_inc:
+            deficit = m_exp - m_inc
+            findings.append(
+                f"You are spending more than you earn right now ({_fmt(m_exp, cur)} spent vs {_fmt(m_inc, cur)} income, leaving a {_fmt(deficit, cur)} shortfall)."
+            )
+        for b in exceeded[:2]:
+            over_by = b["spent"] - b["limit"]
+            findings.append(
+                f"Your {b['category']} spending ({_fmt(b['spent'], cur)}) went over its {_fmt(b['limit'], cur)} budget by {_fmt(over_by, cur)}."
+            )
+        spiking = next((c for c in cat_changes if c["pct_change"] >= 20.0 and c["delta"] >= 20.0), None)
+        if spiking:
+            findings.append(
+                f"Your {spiking['category']} expenses jumped from {_fmt(spiking['previous_amount'], cur)} last month to {_fmt(spiking['current_amount'], cur)} this month."
+            )
+        elif sorted_cats and m_exp > 0 and sorted_cats[0]["percentage"] >= 40.0:
+            top = sorted_cats[0]
+            findings.append(
+                f"{top['category']} takes up {top['percentage']:.0f}% of your spending ({_fmt(top['amount'], cur)}), which leaves less room for other needs and savings."
+            )
+        if approaching:
+            b = approaching[0]
+            findings.append(
+                f"Your {b['category']} budget is already {b['usage_pct']:.0f}% used ({_fmt(b['spent'], cur)} / {_fmt(b['limit'], cur)}) with {_fmt(b['remaining'], cur)} left."
+            )
+        if sav_status != "Available":
+            findings.append(
+                "You have not recorded any actual savings for this month yet, so your Savings Behaviour score cannot be measured."
+            )
+        elif sav_goal > 0 and actual_sav < sav_goal:
+            gap = sav_goal - actual_sav
+            findings.append(
+                f"Your actual savings ({_fmt(actual_sav, cur)}) are {_fmt(gap, cur)} short of your {_fmt(sav_goal, cur)} monthly goal."
+            )
+        elif m_inc > 0 and sav_rate < 15.0:
+            findings.append(
+                f"Your current savings rate is {sav_rate:.1f}% ({_fmt(actual_sav, cur)} saved out of {_fmt(m_inc, cur)}), which is below the 20% target."
+            )
+        return findings
+
+    def _build_action_steps(self, shared: Dict[str, Any], health_score: Dict[str, Any], cur: str) -> List[str]:
+        steps: List[str] = []
+        m_inc = float(shared["monthly_income"])
+        m_exp = float(shared["monthly_expenses"])
+        m_rem = float(shared["monthly_remaining_balance"])
+        exceeded = shared.get("exceeded_budgets", [])
+        sorted_cats = shared.get("sorted_categories", [])
+        cat_changes = shared.get("category_changes", [])
+        actual_sav = float(shared.get("actual_monthly_savings", 0.0))
+        sav_goal = float(shared.get("monthly_savings_goal", 0.0))
+        has_sav = bool(shared.get("has_savings_records", False))
+
+        if exceeded:
+            b = exceeded[0]
+            over_by = b["spent"] - b["limit"]
+            steps.append(
+                f"Control your {b['category']} spending ({_fmt(b['spent'], cur)} vs {_fmt(b['limit'], cur)} budget) by trimming avoidable usage or about {_fmt(max(10.0, over_by), cur)} next month."
+            )
+        approaching = shared.get("approaching_budgets", [])
+        if approaching:
+            b = approaching[0]
+            steps.append(
+                f"Monitor {b['category']} closely — {_fmt(b['spent'], cur)} of your {_fmt(b['limit'], cur)} budget is already used, leaving {_fmt(b['remaining'], cur)} for the rest of the month."
+            )
+        spiking = next((c for c in cat_changes if c["pct_change"] >= 20.0 and c["delta"] >= 20.0), None)
+        if spiking and (not exceeded or exceeded[0]["category"] != spiking["category"]):
+            cut = round(max(20.0, spiking["delta"] * 0.5), 2)
+            steps.append(
+                f"Set a tighter cap on {spiking['category']} next month and aim to reduce it by {_fmt(cut, cur)} toward last month's level ({_fmt(spiking['previous_amount'], cur)})."
+            )
+        elif sorted_cats and m_exp > 0 and not exceeded:
+            top = sorted_cats[0]
+            cut = round(max(15.0, top["amount"] * 0.10), 2)
+            steps.append(
+                f"Trim about 10% ({_fmt(cut, cur)}) from {top['category']}, your largest expense ({_fmt(top['amount'], cur)})."
+            )
+
+        if m_inc > 0 and m_exp > m_inc:
+            steps.append(
+                f"Focus first on bringing total spending below your {_fmt(m_inc, cur)} income before setting aggressive savings targets."
+            )
+        elif not has_sav and m_inc > 0:
+            target = sav_goal if sav_goal > 0 else round(m_inc * 0.15, 2)
+            steps.append(
+                f"Record an intentional savings transfer in Budget -> Savings (a realistic starting target is {_fmt(target, cur)})."
+            )
+        elif sav_goal > 0 and actual_sav < sav_goal:
+            gap = sav_goal - actual_sav
+            if m_rem >= gap:
+                steps.append(
+                    f"Move {_fmt(gap, cur)} from your {_fmt(m_rem, cur)} remaining balance into Savings Management to complete your {_fmt(sav_goal, cur)} goal."
+                )
+            else:
+                steps.append(
+                    f"Free up {_fmt(gap, cur)} from discretionary spending to close the gap to your {_fmt(sav_goal, cur)} savings goal."
+                )
+        elif m_inc > 0 and float(health_score.get("savings_rate_pct", 0.0)) < 20.0:
+            target_20 = round(m_inc * 0.20, 2)
+            extra = max(10.0, target_20 - actual_sav)
+            steps.append(
+                f"Try adding {_fmt(extra, cur)} more to savings next month to reach the 20% benchmark ({_fmt(target_20, cur)})."
+            )
+
+        if not steps:
+            steps.append(
+                "Keep logging transactions and savings consistently so I can track month-over-month habits and spot opportunities early."
+            )
+        return steps[:3]
+
     def answer_query(
         self,
         user_name: str,
@@ -432,42 +594,173 @@ class FinancialAdvisorAgent:
         sav_rate = float(health_score.get("savings_rate_pct", 0.0)) if has_sav else 0.0
         sav_status = health_score.get("savings_behaviour_status", "Unavailable")
         pred_total = float(forecast.get("predicted_total", m_exp))
-        recs = self.generate_recommendations_from_analysis(shared, max_items=3)
 
         context_cat = self._resolve_context_category(q, hist, shared)
+        intent = self._detect_intent(q, context_cat)
 
-        if any(w in q for w in ["hello", "hi ", "hey"]) or q in ("hi", "hello", "hey"):
+        if intent == "greeting":
             return (
-                f"Hello {user_name}! I can answer questions about your actual spending, budgets, "
-                f"savings goals, Financial Health Score, and personalized recommendations."
+                f"Hi {user_name}! Ask me about your spending, category budgets, savings goals, "
+                f"or how to improve your finances next month."
             )
 
-        # Follow-up or category-specific question (budget left or how to reduce)
-        if context_cat and any(w in q for w in ["left", "remaining", "budget", "reduce", "cut", "lower", "spend", "spent", "how much"]):
+        # Insufficient data guard for advisory/analytical requests
+        if not shared["has_transactions"] and not has_sav and intent not in ("greeting", "fallback"):
+            return (
+                "I do not have enough transaction or savings records yet to give personalized numbers. "
+                "Once you add or import your income, expenses, and savings, I can analyze your habits and build a tailored plan. "
+                "For a strong start, try setting one monthly spending budget and a realistic savings target in Budget -> Savings."
+            )
+
+        if intent == "action_plan":
+            findings = self._build_problem_findings(shared, health_score, cur)
+            steps = self._build_action_steps(shared, health_score, cur)
+            if m_inc > 0 and m_exp <= m_inc:
+                situation = (
+                    f"So far you have earned {_fmt(m_inc, cur)} and spent {_fmt(m_exp, cur)}, "
+                    f"leaving {_fmt(m_rem, cur)} remaining"
+                    + (f" and {_fmt(actual_sav, cur)} recorded in actual savings." if has_sav else ", with no actual savings recorded this month yet.")
+                )
+            elif m_inc > 0:
+                situation = (
+                    f"Your current spending ({_fmt(m_exp, cur)}) is higher than your income ({_fmt(m_inc, cur)}), "
+                    f"putting pressure on your cashflow."
+                )
+            else:
+                situation = (
+                    f"You have {_fmt(m_exp, cur)} in recorded expenses"
+                    + (f" and {_fmt(actual_sav, cur)} in actual savings, " if has_sav else ", ")
+                    + "but no monthly income is recorded yet."
+                )
+
+            improve_block = "\n".join(f"- {f}" for f in findings[:3]) if findings else "- Your spending and budgets look balanced; focus on maintaining consistency."
+            action_block = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps))
+
+            if exceeded or (m_inc > 0 and m_exp > m_inc):
+                benefit = "Following these steps will help bring expenses back under your limits, stop cashflow leakage, and lift your Budget Control and Financial Health Score next month."
+            else:
+                benefit = "Staying consistent with these targets will increase your actual savings rate and steadily improve your Financial Health Score next month."
+
+            return (
+                f"Your Financial Situation\n{situation}\n\n"
+                f"What You Should Improve\n{improve_block}\n\n"
+                f"Your Action Plan for Next Month\n{action_block}\n\n"
+                f"Expected Improvement\n{benefit}"
+            )
+
+        if intent == "diagnose_problems":
+            findings = self._build_problem_findings(shared, health_score, cur)
+            steps = self._build_action_steps(shared, health_score, cur)
+            if not findings:
+                return (
+                    f"Your finances look healthy overall ({_fmt(m_exp, cur)} spent out of {_fmt(m_inc, cur)} income, "
+                    f"with no exceeded budgets). Keep logging actual savings and tracking categories regularly."
+                )
+            prob_lines = "\n".join(f"- {f}" for f in findings[:3])
+            step_lines = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps[:2]))
+            return (
+                f"Based on your records, here are the main areas holding your finances back:\n\n"
+                f"{prob_lines}\n\n"
+                f"Where to start:\n{step_lines}"
+            )
+
+        if intent == "reduce_expenses_advice":
+            if context_cat:
+                cat_spend = next((c for c in sorted_cats if c["category"].lower() == context_cat.lower()), None)
+                cat_budget = next((b for b in budget_list if b["category"].lower() == context_cat.lower()), None)
+                cat_change = next((c for c in shared["category_changes"] if c["category"].lower() == context_cat.lower()), None)
+                if not cat_spend:
+                    return f"You do not have any {context_cat} expenses recorded in the current period, so no reduction is needed there."
+                cut = round(max(15.0, cat_spend["amount"] * 0.15), 2)
+                target_cap = round(max(10.0, cat_spend["amount"] - cut), 2)
+                trend_msg = (
+                    f" That is up {_fmt(cat_change['delta'], cur)} from {_fmt(cat_change['previous_amount'], cur)} last month."
+                    if cat_change and cat_change["delta"] > 0
+                    else ""
+                )
+                budget_msg = (
+                    f" You are currently {_fmt(abs(cat_budget['remaining']), cur)} over your {_fmt(cat_budget['limit'], cur)} budget."
+                    if cat_budget and cat_budget["remaining"] < 0
+                    else (f" You have {_fmt(cat_budget['remaining'], cur)} left in your {_fmt(cat_budget['limit'], cur)} budget." if cat_budget else "")
+                )
+                return (
+                    f"You have spent {_fmt(cat_spend['amount'], cur)} on {context_cat} ({cat_spend['percentage']:.0f}% of your expenses).{trend_msg}{budget_msg}\n\n"
+                    f"To bring {context_cat} down, try setting a realistic cap of {_fmt(target_cap, cur)} next month (saving {_fmt(cut, cur)}). "
+                    f"Review your largest {context_cat} purchases and replace a few discretionary ones with lower-cost alternatives."
+                )
+
+            findings = self._build_problem_findings(shared, health_score, cur)
+            steps = self._build_action_steps(shared, health_score, cur)
+            top = sorted_cats[0] if sorted_cats else None
+            lead = (
+                f"You have spent {_fmt(m_exp, cur)} so far, with {top['category']} as your biggest expense ({_fmt(top['amount'], cur)})."
+                if top
+                else f"You have spent {_fmt(m_exp, cur)} so far."
+            )
+            why_block = "\n".join(f"- {f}" for f in findings[:2]) if findings else "- Focus on discretionary categories first so essential bills stay covered."
+            how_block = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(steps[:3]))
+            return f"{lead}\n\nWhat is driving overspending:\n{why_block}\n\nPractical steps to control it:\n{how_block}"
+
+        if intent == "save_more_advice":
+            if m_inc <= 0:
+                return "Record your monthly income first so I can calculate a realistic savings target for you. In the meantime, logging any amount you set aside in Budget -> Savings helps build the habit."
+            target_20 = round(m_inc * 0.20, 2)
+            non_ess = float(shared.get("spending_classes", {}).get("non_essential", 0.0))
+            top = sorted_cats[0] if sorted_cats else None
+
+            if sav_status != "Available":
+                intro = (
+                    f"You haven't recorded any actual savings this month yet (remaining balance of {_fmt(m_rem, cur)} is separate from savings). "
+                    f"Aiming for 20% of your {_fmt(m_inc, cur)} income gives a target of {_fmt(target_20, cur)}."
+                )
+            elif sav_goal > 0 and actual_sav < sav_goal:
+                gap = sav_goal - actual_sav
+                intro = (
+                    f"You have saved {_fmt(actual_sav, cur)} ({sav_rate:.1f}% of income) toward your {_fmt(sav_goal, cur)} goal, "
+                    f"so you only need {_fmt(gap, cur)} more to hit it."
+                )
+            else:
+                intro = (
+                    f"You have saved {_fmt(actual_sav, cur)} this month ({sav_rate:.1f}% of your {_fmt(m_inc, cur)} income), "
+                    f"with {_fmt(total_sav, cur)} accumulated overall."
+                )
+
+            tips = []
+            if non_ess > 0:
+                tips.append(f"Trim 15% from your non-essential spending ({_fmt(non_ess, cur)} total) to free up {_fmt(round(non_ess * 0.15, 2), cur)}.")
+            elif top:
+                tips.append(f"Look for a 10% cut ({_fmt(round(top['amount'] * 0.10, 2), cur)}) in {top['category']}, your highest expense category.")
+            if m_rem > 0:
+                suggested_transfer = round(min(m_rem * 0.5, max(20.0, target_20 - actual_sav)), 2) if actual_sav < target_20 else round(m_rem * 0.25, 2)
+                if suggested_transfer > 0:
+                    tips.append(f"Set aside {_fmt(suggested_transfer, cur)} right after payday in Budget -> Savings before discretionary spending.")
+            if sav_goal <= 0:
+                tips.append(f"Set a monthly savings goal (around {_fmt(target_20, cur)}) so you can track progress automatically.")
+
+            tip_block = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(tips[:3]))
+            return f"{intro}\n\nHow to save more effectively:\n{tip_block}"
+
+        if intent == "category_status" and context_cat:
             cat_spend = next((c for c in sorted_cats if c["category"].lower() == context_cat.lower()), None)
             cat_budget = next((b for b in budget_list if b["category"].lower() == context_cat.lower()), None)
             cat_change = next((c for c in shared["category_changes"] if c["category"].lower() == context_cat.lower()), None)
 
-            parts = [f"**{context_cat} Breakdown**:"]
+            parts = [f"{context_cat} Summary:"]
             if cat_spend:
-                parts.append(f"• Spent: **{_fmt(cat_spend['amount'], cur)}** ({cat_spend['percentage']:.1f}% of expenses)")
+                parts.append(f"- Spent: {_fmt(cat_spend['amount'], cur)} ({cat_spend['percentage']:.1f}% of expenses)")
             else:
-                parts.append(f"• No {context_cat} expenses recorded yet in this period.")
+                parts.append(f"- No {context_cat} expenses recorded yet in this period.")
             if cat_budget:
                 if cat_budget["remaining"] >= 0:
-                    parts.append(f"• Remaining Budget: **{_fmt(cat_budget['remaining'], cur)}** left out of {_fmt(cat_budget['limit'], cur)} ({cat_budget['usage_pct']:.0f}% used)")
+                    parts.append(f"- Remaining Budget: {_fmt(cat_budget['remaining'], cur)} left out of {_fmt(cat_budget['limit'], cur)} ({cat_budget['usage_pct']:.0f}% used)")
                 else:
-                    parts.append(f"• Budget Status: **Exceeded by {_fmt(abs(cat_budget['remaining']), cur)}** ({_fmt(cat_budget['spent'], cur)} / {_fmt(cat_budget['limit'], cur)})")
+                    parts.append(f"- Budget Status: Exceeded by {_fmt(abs(cat_budget['remaining']), cur)} ({_fmt(cat_budget['spent'], cur)} / {_fmt(cat_budget['limit'], cur)})")
             if cat_change:
                 direction = "up" if cat_change["delta"] > 0 else "down"
-                parts.append(f"• Month-over-Month: {direction} by **{_fmt(abs(cat_change['delta']), cur)}** ({cat_change['pct_change']:+.1f}%) vs last month")
-            if any(w in q for w in ["reduce", "cut", "lower", "improve"]) and cat_spend:
-                suggested_cut = round(max(10.0, cat_spend["amount"] * 0.15), 2)
-                parts.append(f"• Suggestion: Try trimming ~15% (**{_fmt(suggested_cut, cur)}**) from non-essential {context_cat} items next month.")
+                parts.append(f"- Month-over-Month: {direction} by {_fmt(abs(cat_change['delta']), cur)} ({cat_change['pct_change']:+.1f}%) vs last month")
             return "\n".join(parts)
 
-        # Month-over-month comparison
-        if any(w in q for w in ["compare", "last month", "previous month", "trend", "change"]):
+        if intent == "comparison":
             if not shared["has_previous_month_transactions"]:
                 return (
                     f"I only found transactions for the current period ({_fmt(m_exp, cur)} spent). "
@@ -479,25 +772,21 @@ class FinancialAdvisorAgent:
             direction = "higher" if delta > 0 else ("lower" if delta < 0 else "the same")
             top_change = max(shared["category_changes"], key=lambda c: abs(c["delta"]), default=None)
             change_note = (
-                f"\n• Biggest category shift: **{top_change['category']}** ({top_change['pct_change']:+.1f}%, {_fmt(top_change['delta'], cur)})"
+                f"\nThe biggest shift was in {top_change['category']} ({top_change['pct_change']:+.1f}%, {_fmt(abs(top_change['delta']), cur)})."
                 if top_change
                 else ""
             )
             return (
-                f"📈 **Monthly Spending Comparison**:\n"
-                f"• This Month ({shared['current_month']}): **{_fmt(m_exp, cur)}**\n"
-                f"• Last Month ({shared['previous_month']}): **{_fmt(prev_exp, cur)}**\n"
-                f"• Change: **{_fmt(abs(delta), cur)} {direction}** ({delta_pct:+.1f}%)"
-                f"{change_note}"
+                f"This month ({shared['current_month']}) you spent {_fmt(m_exp, cur)}, compared with {_fmt(prev_exp, cur)} last month ({shared['previous_month']}). "
+                f"That is {_fmt(abs(delta), cur)} {direction} ({delta_pct:+.1f}%).{change_note}"
             )
 
-        # Most spent / highest category / why expenses high
-        if any(w in q for w in ["most", "highest", "top category", "why", "so high", "biggest expense"]):
+        if intent == "top_spending":
             if not sorted_cats:
                 return "You have no expense transactions recorded yet, so there is no top spending category to report."
             top = sorted_cats[0]
             second = sorted_cats[1] if len(sorted_cats) > 1 else None
-            second_text = f", followed by **{second['category']}** at **{_fmt(second['amount'], cur)}**" if second else ""
+            second_text = f", followed by {second['category']} at {_fmt(second['amount'], cur)}" if second else ""
             change_obj = next((c for c in shared["category_changes"] if c["category"] == top["category"]), None)
             trend_note = (
                 f" That is {_fmt(change_obj['delta'], cur)} higher than last month ({_fmt(change_obj['previous_amount'], cur)})."
@@ -506,119 +795,88 @@ class FinancialAdvisorAgent:
             )
             cut_suggestion = round(max(10.0, top["amount"] * 0.10), 2)
             return (
-                f"Your expenses are **{_fmt(m_exp, cur)}**. **{top['category']}** is your highest spending category "
-                f"at **{_fmt(top['amount'], cur)}** ({top['percentage']:.1f}% of expenses){second_text}.{trend_note}\n"
-                f"• Tip: Trimming 10% (**{_fmt(cut_suggestion, cur)}**) from {top['category']} would keep more money in your remaining balance."
+                f"Your expenses are {_fmt(m_exp, cur)}. {top['category']} is your highest spending category "
+                f"at {_fmt(top['amount'], cur)} ({top['percentage']:.1f}% of expenses){second_text}.{trend_note}\n"
+                f"Trimming 10% ({_fmt(cut_suggestion, cur)}) from {top['category']} would keep more money in your remaining balance."
             )
 
-        # Affordability check
-        if any(w in q for w in ["afford", "can i buy", "purchase"]):
+        if intent == "affordability":
             numbers = re.findall(r"(?:RM|\$)?\s*(\d+(?:\.\d{1,2})?)", message)
             if not numbers:
-                return f"To check affordability, include an amount (e.g., 'Can I afford {cur}150?')."
+                return f"To check affordability, include an amount (for example: Can I afford {cur}150?)."
             target_amt = float(numbers[0])
             if m_inc <= 0:
                 return "I cannot verify affordability because no monthly income is recorded yet."
             remaining_safe = max(0.0, m_inc - pred_total)
             if target_amt <= remaining_safe * 0.4:
-                return f"✅ **Purchase Analysis**: **{_fmt(target_amt, cur)}** fits within your projected safe buffer of **{_fmt(remaining_safe, cur)}**."
+                return f"Yes, {_fmt(target_amt, cur)} fits comfortably within your projected remaining buffer of {_fmt(remaining_safe, cur)}."
             if target_amt <= remaining_safe:
-                return f"⚠️ **Purchase Analysis**: You can cover **{_fmt(target_amt, cur)}**, but it uses {((target_amt / remaining_safe) * 100):.0f}% of your remaining projected buffer (**{_fmt(remaining_safe, cur)}**)."
-            return f"🛑 **Purchase Analysis**: **{_fmt(target_amt, cur)}** exceeds your projected remaining buffer (**{_fmt(remaining_safe, cur)}**) and risks pushing expenses above income."
+                return f"You can cover {_fmt(target_amt, cur)}, though it uses {((target_amt / remaining_safe) * 100):.0f}% of your remaining projected buffer ({_fmt(remaining_safe, cur)})."
+            return f"Spending {_fmt(target_amt, cur)} is risky right now because it exceeds your projected remaining buffer ({_fmt(remaining_safe, cur)}) and could push expenses above income."
 
-        # Forecast
-        if any(w in q for w in ["forecast", "predict", "end of month", "projection", "how much will i spend"]):
-            if not shared["has_transactions"]:
-                return "No expense transactions are recorded yet, so a month-end forecast cannot be calculated."
+        if intent == "forecast":
             return (
-                f"📊 **Spending Forecast**:\n"
-                f"• Current Expenses: **{_fmt(m_exp, cur)}**\n"
-                f"• Predicted Month-End Spend: **{_fmt(pred_total, cur)}**\n"
-                f"• Daily Velocity: **{_fmt(float(forecast.get('daily_velocity', 0.0)), cur)} / day**\n"
-                f"• Projected Remaining Balance: **{_fmt(m_inc - pred_total, cur)}**"
+                f"Based on your current spending of {_fmt(m_exp, cur)} ({_fmt(float(forecast.get('daily_velocity', 0.0)), cur)}/day), "
+                f"your projected month-end spend is {_fmt(pred_total, cur)}, leaving an estimated remaining balance of {_fmt(m_inc - pred_total, cur)}."
             )
 
-        # Budget overview
-        if any(w in q for w in ["budget", "exceeded", "limit", "limits", "within my budget"]):
+        if intent == "budget_status":
             if not budget_list:
-                return "You have not set any category budgets yet. Open the **Budget** tab to add category limits."
+                return "You have not set any category budgets yet. Open the Budget tab to add category limits."
             lines = []
             for b in budget_list:
-                tag = "🔴 Exceeded" if b["spent"] > b["limit"] else ("🟡 Close" if b["usage_pct"] >= 80 else "🟢 Within")
-                lines.append(f"• **{b['category']}**: {_fmt(b['spent'], cur)} / {_fmt(b['limit'], cur)} ({b['usage_pct']:.0f}%) {tag}")
+                tag = "Exceeded" if b["spent"] > b["limit"] else ("Near limit" if b["usage_pct"] >= 80 else "Within limit")
+                lines.append(f"- {b['category']}: {_fmt(b['spent'], cur)} / {_fmt(b['limit'], cur)} ({b['usage_pct']:.0f}% - {tag})")
             status_head = (
-                f"⚠️ {len(exceeded)} budget(s) exceeded."
+                f"You have exceeded {len(exceeded)} budget(s)."
                 if exceeded
-                else "✅ All budgets are currently within their limits."
+                else "All your budgets are currently within their limits."
             )
-            return f"📋 **Budget Summary** — {status_head}\n" + "\n".join(lines)
+            return f"{status_head}\n" + "\n".join(lines)
 
-        # Savings & goal questions
-        if any(w in q for w in ["save", "saving", "savings", "goal", "target"]):
+        if intent == "savings_status":
             sav_line = (
-                f"• Actual Savings This Month: **{_fmt(actual_sav, cur)}** ({sav_rate:.1f}% of monthly income)"
+                f"You have saved {_fmt(actual_sav, cur)} this month ({sav_rate:.1f}% of monthly income)"
                 if has_sav
-                else "• Actual Savings This Month: **Unavailable** (no savings records logged this month)"
+                else "You have not recorded any actual savings this month yet"
             )
             if sav_goal > 0:
                 gap = max(0.0, sav_goal - actual_sav)
                 goal_line = (
-                    f"• Monthly Goal: **{_fmt(sav_goal, cur)}** ({goal_pct:.1f}% achieved — "
-                    + (f"**{_fmt(gap, cur)}** more needed to hit your target)" if gap > 0 else "goal reached!)")
+                    f" toward your {_fmt(sav_goal, cur)} monthly goal ({goal_pct:.1f}% reached — "
+                    + (f"{_fmt(gap, cur)} more needed)." if gap > 0 else "goal reached!).")
                 )
             else:
-                goal_line = "• Monthly Goal: Not set yet (set one in **Budget → Savings**)"
+                goal_line = ". You can set a monthly goal in Budget -> Savings."
             return (
-                f"💰 **Savings Summary for {user_name}** *(kept separate from remaining balance)*:\n"
-                f"{sav_line}\n"
-                f"• Total Accumulated Savings: **{_fmt(total_sav, cur)}**\n"
-                f"{goal_line}\n"
-                f"• Remaining Balance (Income - Expenses): **{_fmt(m_rem, cur)}**"
+                f"{sav_line}{goal_line}\n"
+                f"Total accumulated savings: {_fmt(total_sav, cur)}. Remaining balance (Income - Expenses): {_fmt(m_rem, cur)}."
             )
 
-        # Financial Health Score & biggest problems
-        if any(w in q for w in ["score", "health", "rating", "problem", "problems"]):
+        if intent == "health_score_info":
             sav_score = health_score.get("savings_behaviour_score")
             sav_disp = f"{sav_score}/100 ({sav_rate:.1f}% rate)" if sav_score is not None else "Unavailable (no actual savings logged)"
-            problems = [f"• **{r['title']}** ({r['priority']}): {r['supporting_data']}" for r in recs[:3]]
-            prob_block = ("\n\n**Top Findings:**\n" + "\n".join(problems)) if problems else ""
             return (
-                f"🏆 **Financial Health Score: {health_score.get('score')}/100 ({health_score.get('rating')})**\n"
-                f"• Savings Behaviour: {sav_disp} [{sav_status}]\n"
-                f"• Budget Control: {health_score.get('breakdown', {}).get('budget_control')}/35\n"
-                f"• Expense Ratio: {health_score.get('breakdown', {}).get('expense_ratio')}/25"
-                f"{prob_block}"
+                f"Your Financial Health Score is {health_score.get('score')}/100 ({health_score.get('rating')}).\n"
+                f"- Savings Behaviour: {sav_disp}\n"
+                f"- Budget Control: {health_score.get('breakdown', {}).get('budget_control')}/35\n"
+                f"- Expense Ratio: {health_score.get('breakdown', {}).get('expense_ratio')}/25\n\n"
+                f"Ask 'How can I improve my financial health next month?' if you would like a personalized action plan."
             )
 
-        # Recommendations / tips / improve
-        if any(w in q for w in ["recommend", "suggestion", "suggestions", "improve", "tip", "tips", "advice"]):
-            if not recs:
-                return "Record a few income, expense, or savings entries first so I can generate personalized recommendations from your data."
-            lines = [
-                f"**{i + 1}. {r['title']}** [{r['priority']}]\n• Why: {r['explanation']}\n• Action: {r['suggested_action']}"
-                for i, r in enumerate(recs[:3])
-            ]
-            return "💡 **Personalized Recommendations**:\n\n" + "\n\n".join(lines)
-
-        # General spending / balance / income overview
-        if any(w in q for w in ["spend", "spent", "balance", "income", "expense", "summary", "how much"]):
-            top_line = f"\n• Top Category: **{sorted_cats[0]['category']}** ({_fmt(sorted_cats[0]['amount'], cur)})" if sorted_cats else ""
+        if intent == "spending_overview":
+            top_line = f" Your top spending category is {sorted_cats[0]['category']} ({_fmt(sorted_cats[0]['amount'], cur)})." if sorted_cats else ""
             return (
-                f"💼 **Financial Overview for {user_name}**:\n"
-                f"• Income: **{_fmt(m_inc, cur)}**\n"
-                f"• Expenses: **{_fmt(m_exp, cur)}**\n"
-                f"• Remaining Balance: **{_fmt(m_rem, cur)}**\n"
-                f"• Actual Monthly Savings: **{_fmt(actual_sav, cur)}** ({sav_status})"
-                f"{top_line}"
+                f"So far you have {_fmt(m_inc, cur)} in income, {_fmt(m_exp, cur)} in expenses, "
+                f"and a remaining balance of {_fmt(m_rem, cur)}. Actual monthly savings: {_fmt(actual_sav, cur)} ({sav_status}).{top_line}"
             )
 
         return (
-            f"I can answer using your live MoneyMind records. Try asking:\n"
-            f"• *\"How much did I spend this month?\"*\n"
-            f"• *\"Which category do I spend the most on?\"*\n"
-            f"• *\"Am I still within my budget?\"*\n"
-            f"• *\"How close am I to my savings goal?\"*\n"
-            f"• *\"Why is my Financial Health Score low?\"*"
+            "I can help you understand your spending and plan improvements. Try asking:\n"
+            "- How can I improve my financial health next month?\n"
+            "- What are the biggest problems with my spending habits?\n"
+            "- How can I save more money?\n"
+            "- How can I reduce my food expenses?"
         )
 
 

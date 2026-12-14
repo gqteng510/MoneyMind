@@ -515,30 +515,94 @@ object FirebaseRepository {
         if (summary == null || (summary.recentTransactions.isEmpty() && !summary.hasSavingsRecords)) {
             return "You don't have any recorded transactions or savings yet. Add or import data first so I can answer using your real figures."
         }
-        val q = query.lowercase(Locale.ROOT)
+        val q = query.lowercase(Locale.ROOT).trim()
         val txs = summary.recentTransactions
         val expenseTxs = txs.filter { it.type.equals("expense", ignoreCase = true) }
         val catTotals = expenseTxs.groupBy { it.category.ifBlank { "General" } }
             .mapValues { (_, list) -> list.sumOf { it.amount } }
             .entries.sortedByDescending { it.value }
 
+        val aliasMap = mapOf(
+            "food" to "Food & Dining",
+            "dining" to "Food & Dining",
+            "transport" to "Transportation",
+            "petrol" to "Transportation",
+            "bills" to "Bills & Utilities",
+            "utilities" to "Bills & Utilities",
+            "housing" to "Housing",
+            "rent" to "Housing",
+            "shopping" to "Shopping",
+            "entertainment" to "Entertainment"
+        )
         val resolvedCat = catTotals.firstOrNull { q.contains(it.key.lowercase(Locale.ROOT)) }?.key
             ?: summary.budgets.firstOrNull { q.contains(it.category.lowercase(Locale.ROOT)) }?.category
+            ?: aliasMap.entries.firstOrNull { q.contains(it.key) }?.value
             ?: if (listOf("it", "that category", "those expenses", "reduce").any { q.contains(it) }) {
                 history.reversed().firstNotNullOfOrNull { msg ->
                     catTotals.firstOrNull { msg.text.lowercase(Locale.ROOT).contains(it.key.lowercase(Locale.ROOT)) }?.key
                 }
             } else null
 
-        if (resolvedCat != null && listOf("left", "remaining", "budget", "reduce", "cut", "spend").any { q.contains(it) }) {
+        if (listOf("improvement plan", "action plan", "focus on", "how can i improve", "improve my financial health", "recommend", "suggestion", "advice", "tip").any { q.contains(it) }) {
+            val situation = if (summary.totalIncome > 0 && summary.totalExpenses <= summary.totalIncome) {
+                "So far you earned ${CurrencyManager.format(summary.totalIncome)} and spent ${CurrencyManager.format(summary.totalExpenses)}, leaving ${CurrencyManager.format(summary.totalBalance)} remaining."
+            } else {
+                "Your expenses (${CurrencyManager.format(summary.totalExpenses)}) are currently putting pressure on your income (${CurrencyManager.format(summary.totalIncome)})."
+            }
+            val improve = if (summary.proactiveInsights.isEmpty()) {
+                "- Keep logging daily expenses and savings to spot trends early."
+            } else {
+                summary.proactiveInsights.take(2).joinToString("\n") { "- ${it.explanation.ifBlank { it.message }}" }
+            }
+            val actions = if (summary.proactiveInsights.isEmpty()) {
+                "1. Set a realistic monthly budget and savings goal in the Budget tab."
+            } else {
+                summary.proactiveInsights.take(3).mapIndexed { idx, rec ->
+                    "${idx + 1}. ${rec.suggestedAction.ifBlank { rec.message }}"
+                }.joinToString("\n")
+            }
+            return "(Offline sync)\nYour Financial Situation\n$situation\n\nWhat You Should Improve\n$improve\n\nYour Action Plan for Next Month\n$actions\n\nExpected Improvement\nFollowing these steps will strengthen your budget control and savings rate next month."
+        }
+
+        if (listOf("biggest problem", "problems with", "why is my score low", "why is my financial health").any { q.contains(it) }) {
+            return if (summary.proactiveInsights.isEmpty()) {
+                "(Offline sync) Your spending and budgets look balanced right now. Keep logging actual savings consistently."
+            } else {
+                "(Offline sync) Here are the main issues affecting your finances:\n\n" +
+                    summary.proactiveInsights.take(3).joinToString("\n") { "- ${it.explanation.ifBlank { it.message }}" } +
+                    "\n\nWhere to start:\n1. ${summary.proactiveInsights.first().suggestedAction.ifBlank { summary.proactiveInsights.first().message }}"
+            }
+        }
+
+        if (resolvedCat != null && listOf("reduce", "cut", "lower", "left", "remaining", "budget", "spend").any { q.contains(it) }) {
             val spent = catTotals.firstOrNull { it.key.equals(resolvedCat, ignoreCase = true) }?.value ?: 0.0
             val b = summary.budgets.firstOrNull { it.category.equals(resolvedCat, ignoreCase = true) }
             val budgetInfo = if (b != null) {
                 val left = b.limit - b.spent
-                if (left >= 0) " Remaining budget: ${CurrencyManager.format(left)} of ${CurrencyManager.format(b.limit)}."
-                else " Exceeded budget by ${CurrencyManager.format(kotlin.math.abs(left))}."
+                if (left >= 0) " You have ${CurrencyManager.format(left)} left in your ${CurrencyManager.format(b.limit)} budget."
+                else " You are ${CurrencyManager.format(kotlin.math.abs(left))} over your ${CurrencyManager.format(b.limit)} budget."
             } else ""
-            return "(Offline sync) $resolvedCat spending is ${CurrencyManager.format(spent)}.$budgetInfo Trimming ~15% (${CurrencyManager.format(spent * 0.15)}) can boost your remaining balance."
+            val cut = kotlin.math.max(15.0, spent * 0.15)
+            return "(Offline sync) You have spent ${CurrencyManager.format(spent)} on $resolvedCat.$budgetInfo Try setting a smaller cap next month (saving around ${CurrencyManager.format(cut)}) by trimming non-essential $resolvedCat purchases."
+        }
+
+        if (listOf("overspend", "overspending", "reduce my expenses").any { q.contains(it) }) {
+            val top = catTotals.firstOrNull()
+            val topLine = if (top != null) "Your largest expense is ${top.key} (${CurrencyManager.format(top.value)}). " else ""
+            val step = summary.proactiveInsights.firstOrNull()?.suggestedAction ?: "Focus on trimming your top discretionary category by 10-15%."
+            return "(Offline sync) ${topLine}Total expenses are ${CurrencyManager.format(summary.totalExpenses)}.\n\nNext step: $step"
+        }
+
+        if (listOf("improve my savings", "savings behaviour", "save more", "how can i save").any { q.contains(it) }) {
+            val target20 = summary.totalIncome * 0.20
+            val intro = if (!summary.hasSavingsRecords) {
+                "You haven't recorded any actual savings this month yet (remaining balance of ${CurrencyManager.format(summary.totalBalance)} is separate from savings)."
+            } else {
+                "You have saved ${CurrencyManager.format(summary.actualMonthlySavings)} this month (${String.format(Locale.US, "%.1f%%", summary.healthScore.savingsRatePct)} of income)."
+            }
+            val top = catTotals.firstOrNull()
+            val cutTip = if (top != null) "Look for a 10% cut (${CurrencyManager.format(top.value * 0.10)}) in ${top.key}. " else ""
+            return "(Offline sync) $intro\n\nHow to save more:\n1. ${cutTip}Set aside a realistic transfer in Budget -> Savings right after payday (20% target: ${CurrencyManager.format(target20)})."
         }
 
         return when {
@@ -556,14 +620,8 @@ object FirebaseRepository {
             listOf("budget", "exceeded").any { q.contains(it) } -> {
                 if (summary.budgets.isEmpty()) "(Offline sync) No budgets are configured yet."
                 else summary.budgets.joinToString("\n") { b ->
-                    "• ${b.category}: ${CurrencyManager.format(b.spent)} / ${CurrencyManager.format(b.limit)}"
+                    "- ${b.category}: ${CurrencyManager.format(b.spent)} / ${CurrencyManager.format(b.limit)}"
                 }
-            }
-            listOf("recommend", "improve", "suggestion", "tip", "advice").any { q.contains(it) } -> {
-                if (summary.proactiveInsights.isEmpty()) "(Offline sync) Add more transactions or savings to unlock personalized recommendations."
-                else "(Offline sync) Top recommendations:\n" + summary.proactiveInsights.take(3).mapIndexed { idx, rec ->
-                    "${idx + 1}. ${rec.title} [${rec.priority}]: ${rec.suggestedAction.ifBlank { rec.message }}"
-                }.joinToString("\n")
             }
             listOf("compare", "last month", "previous month", "trend").any { q.contains(it) } -> {
                 val curM = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
@@ -580,7 +638,7 @@ object FirebaseRepository {
             }
             listOf("score", "health").any { q.contains(it) } -> {
                 val h = summary.healthScore
-                "(Offline sync) Financial Health Score: ${h.score}/100 (${h.rating}). Savings Behaviour: ${h.savingsBehaviourStatus}, Budget Control: ${h.breakdown.budgetControl}/35, Expense Ratio: ${h.breakdown.expenseRatio}/25."
+                "(Offline sync) Your Financial Health Score is ${h.score}/100 (${h.rating}). Savings Behaviour: ${h.savingsBehaviourStatus}, Budget Control: ${h.breakdown.budgetControl}/35, Expense Ratio: ${h.breakdown.expenseRatio}/25."
             }
             else -> {
                 "(Offline sync) Income: ${CurrencyManager.format(summary.totalIncome)}, Expenses: ${CurrencyManager.format(summary.totalExpenses)}, Remaining Balance: ${CurrencyManager.format(summary.totalBalance)}, Actual Monthly Savings: ${CurrencyManager.format(summary.actualMonthlySavings)}."
