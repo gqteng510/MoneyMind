@@ -222,8 +222,29 @@ fun AddTransactionDialog(
     var amountText by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf("expense") }
     var selectedCategory by remember { mutableStateOf("Food & Dining") }
+    var customCategory by remember { mutableStateOf("") }
 
-    val categories = listOf("Food & Dining", "Housing", "Bills & Utilities", "Transportation", "Entertainment", "Shopping", "Salary", "Investment")
+    val expenseCategories = listOf(
+        "Food & Dining",
+        "Housing",
+        "Bills & Utilities",
+        "Transportation",
+        "Education",
+        "Healthcare",
+        "Entertainment",
+        "Shopping",
+        "Other"
+    )
+    val incomeCategories = listOf(
+        "Salary",
+        "Allowance",
+        "Scholarship",
+        "Freelance",
+        "Investment",
+        "Bonus",
+        "Other"
+    )
+    val categories = if (selectedType == "income") incomeCategories else expenseCategories
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -235,6 +256,7 @@ fun AddTransactionDialog(
                 modifier = Modifier
                     .padding(20.dp)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -291,7 +313,16 @@ fun AddTransactionDialog(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (isSelected) (if (typeVal == "income") AccentGreen else DangerRed) else Color.Transparent)
-                                .clickable { selectedType = typeVal }
+                                .clickable {
+                                    if (selectedType != typeVal) {
+                                        selectedType = typeVal
+                                        val nextCategories = if (typeVal == "income") incomeCategories else expenseCategories
+                                        if (selectedCategory !in nextCategories) {
+                                            selectedCategory = nextCategories.first()
+                                            customCategory = ""
+                                        }
+                                    }
+                                }
                                 .padding(vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -309,7 +340,7 @@ fun AddTransactionDialog(
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it.replace("\n", "").replace("\r", "") },
-                    label = { Text("Title (e.g. Grocery Store)") },
+                    label = { Text(if (selectedType == "income") "Title (e.g. Monthly Salary)" else "Title (e.g. Grocery Store)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -335,8 +366,37 @@ fun AddTransactionDialog(
                     categories = categories,
                     selectedCategory = selectedCategory,
                     accentColor = AccentTeal,
-                    onSelect = { selectedCategory = it }
+                    onSelect = {
+                        selectedCategory = it
+                        if (it != "Other") {
+                            customCategory = ""
+                        }
+                    }
                 )
+
+                if (selectedCategory == "Other") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customCategory,
+                        onValueChange = { customCategory = it.replace("\n", "").replace("\r", "") },
+                        label = {
+                            Text(
+                                if (selectedType == "income")
+                                    "Custom Income Category (optional)"
+                                else
+                                    "Custom Expense Category (optional)"
+                            )
+                        },
+                        placeholder = { Text("e.g. ${if (selectedType == "income") "Gift" else "Medical"}") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
@@ -351,8 +411,13 @@ fun AddTransactionDialog(
                     Button(
                         onClick = {
                             val amt = (amountText.toLongOrNull() ?: 0L) / 100.0
+                            val finalCategory = if (selectedCategory == "Other") {
+                                customCategory.trim().ifBlank { "Other" }
+                            } else {
+                                selectedCategory
+                            }
                             if (title.isNotBlank() && amt > 0) {
-                                onConfirm(title, amt, selectedType, selectedCategory)
+                                onConfirm(title, amt, selectedType, finalCategory)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
@@ -372,7 +437,7 @@ fun ManageBudgetDialog(
 ) {
     var category by remember { mutableStateOf("Food & Dining") }
     var limitText by remember { mutableStateOf("") }
-    val categories = listOf("Food & Dining", "Housing", "Bills & Utilities", "Transportation", "Entertainment", "Shopping")
+    val categories = listOf("Food & Dining", "Housing", "Bills & Utilities", "Transportation", "Education", "Healthcare", "Entertainment", "Shopping")
 
     Dialog(onDismissRequest = onDismiss) {
         Card(

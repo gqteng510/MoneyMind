@@ -30,7 +30,9 @@ object FirebaseRestClient {
     data class AuthSession(
         val uid: String,
         val idToken: String,
-        val email: String
+        val email: String,
+        val refreshToken: String = "",
+        val emailVerified: Boolean = false
     )
 
     class AuthException(val code: String, message: String) : Exception(message)
@@ -42,8 +44,23 @@ object FirebaseRestClient {
     var currentSession: AuthSession? = null
         private set
 
+    @Volatile
+    var pendingVerificationSession: AuthSession? = null
+        private set
+
     fun clearSession() {
         currentSession = null
+        pendingVerificationSession = null
+    }
+
+    fun moveSessionToPendingVerification(session: AuthSession) {
+        currentSession = null
+        pendingVerificationSession = session
+    }
+
+    fun promotePendingVerificationSession(session: AuthSession) {
+        pendingVerificationSession = null
+        currentSession = session
     }
 
     private val ipv4FirstDns = object : Dns {
@@ -91,7 +108,9 @@ object FirebaseRestClient {
         val session = AuthSession(
             uid = obj.get("localId")?.asString ?: "usr_${System.currentTimeMillis()}",
             idToken = obj.get("idToken")?.asString ?: "",
-            email = email
+            email = email,
+            refreshToken = obj.get("refreshToken")?.asString ?: "",
+            emailVerified = false
         )
         currentSession = session
         session
@@ -104,13 +123,73 @@ object FirebaseRestClient {
             "returnSecureToken" to true
         )
         val obj = postAuth("accounts:signInWithPassword", payload)
+        val idToken = obj.get("idToken")?.asString ?: ""
+        val verified = if (idToken.isNotBlank()) lookupEmailVerified(idToken) else false
         val session = AuthSession(
             uid = obj.get("localId")?.asString ?: "usr_${email.hashCode()}",
-            idToken = obj.get("idToken")?.asString ?: "",
-            email = email
+            idToken = idToken,
+            email = email,
+            refreshToken = obj.get("refreshToken")?.asString ?: "",
+            emailVerified = verified
         )
         currentSession = session
         session
+    }
+
+    suspend fun sendEmailVerification(idToken: String) = withContext(Dispatchers.IO) {
+        postAuth(
+            "accounts:sendOobCode",
+            mapOf(
+                "requestType" to "VERIFY_EMAIL",
+                "idToken" to idToken
+            )
+        )
+    }
+
+    suspend fun lookupEmailVerified(idToken: String): Boolean = withContext(Dispatchers.IO) {
+        val obj = postAuth("accounts:lookup", mapOf("idToken" to idToken))
+        val users = obj.getAsJsonArray("users")
+        if (users != null && users.size() > 0) {
+            users[0].asJsonObject.get("emailVerified")?.asBoolean ?: false
+        } else {
+            false
+        }
+    }
+
+    suspend fun refreshPendingSessionAndCheckVerified(): AuthSession = withContext(Dispatchers.IO) {
+        val pending = pendingVerificationSession
+            ?: throw AuthException("NO_PENDING_SESSION", "Please sign in again to check your verification status.")
+        val refreshedToken = if (pending.refreshToken.isNotBlank()) {
+            refreshIdToken(pending.refreshToken)
+        } else {
+            pending.idToken
+        }
+        val verified = lookupEmailVerified(refreshedToken)
+        val updated = pending.copy(idToken = refreshedToken, emailVerified = verified)
+        pendingVerificationSession = updated
+        updated
+    }
+
+    private fun refreshIdToken(refreshToken: String): String {
+        val key = apiKey()
+        val url = "https://securetoken.googleapis.com/v1/token?key=$key"
+        val formBody = gson.toJson(
+            mapOf(
+                "grant_type" to "refresh_token",
+                "refresh_token" to refreshToken
+            )
+        ).toRequestBody(jsonMediaType)
+        val req = Request.Builder().url(url).post(formBody).build()
+        client.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            val json = if (raw.isNotBlank()) JsonParser.parseString(raw).asJsonObject else JsonObject()
+            if (!resp.isSuccessful) {
+                val errMsg = json.getAsJsonObject("error")?.get("message")?.asString ?: "TOKEN_REFRESH_FAILED"
+                throw AuthException(errMsg, mapAuthError(errMsg))
+            }
+            return json.get("id_token")?.asString
+                ?: throw AuthException("TOKEN_REFRESH_FAILED", "Unable to refresh session token.")
+        }
     }
 
     suspend fun updatePassword(idToken: String, newPassword: String): AuthSession = withContext(Dispatchers.IO) {
@@ -162,6 +241,8 @@ object FirebaseRestClient {
             "EMAIL_NOT_FOUND" ->
                 "Account not found in Firebase. Please register a new account first."
             "USER_DISABLED" -> "This account has been disabled."
+            "TOO_MANY_ATTEMPTS_TRY_LATER" ->
+                "Too many verification requests. Please wait a minute and try again."
             "OPERATION_NOT_ALLOWED" -> "Email/Password sign-in is disabled in Firebase Console."
             else -> rawCode
         }

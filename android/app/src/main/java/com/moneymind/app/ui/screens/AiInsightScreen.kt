@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
@@ -24,6 +26,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.moneymind.app.data.model.*
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
@@ -39,7 +43,9 @@ fun AiInsightScreen(
     chatError: String? = null
 ) {
     var inputQuery by remember { mutableStateOf("") }
+    var showRecommendationsDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val recommendationCount = insights.size + anomalies.size
 
     val quickPrompts = listOf(
         "How can I improve my financial health next month?",
@@ -50,8 +56,9 @@ fun AiInsightScreen(
     )
 
     LaunchedEffect(chatMessages.size, isLoadingReply) {
-        if (chatMessages.isNotEmpty()) {
-            listState.animateScrollToItem(chatMessages.size)
+        val lastIndex = if (isLoadingReply) chatMessages.size else (chatMessages.size - 1)
+        if (lastIndex >= 0) {
+            listState.animateScrollToItem(lastIndex)
         }
     }
 
@@ -59,28 +66,64 @@ fun AiInsightScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(DeepNavy)
+            .imePadding()
             .padding(horizontal = 20.dp)
-            .padding(top = 20.dp, bottom = 90.dp)
+            .padding(top = 16.dp, bottom = 12.dp)
     ) {
-        // Header
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(AccentTeal.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
+        // Header with Top-Right AI Recommendations Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(20.dp))
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(AccentTeal.copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(20.dp))
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text("MoneyMind AI Assistant", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text("Personal Financial Advisor", fontSize = 11.sp, color = TextSecondary)
+                }
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text("MoneyMind AI Assistant", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                Text("Explainable Recommendations & Financial Advisor", fontSize = 11.sp, color = TextSecondary)
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GoldLight.copy(alpha = 0.14f))
+                    .border(1.dp, GoldLight.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .clickable { showRecommendationsDialog = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lightbulb,
+                    contentDescription = "AI Recommendations",
+                    tint = GoldLight,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = if (recommendationCount > 0) "Insights ($recommendationCount)" else "Insights",
+                    color = GoldLight,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Quick Suggestion Chips
         Row(
@@ -103,9 +146,9 @@ fun AiInsightScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Chat Conversation, ML Forecast & Explainable Recommendations
+        // Pure Chat Conversation
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -113,75 +156,6 @@ fun AiInsightScreen(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // ML Prediction Banner
-            item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = CardDark),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("ML SPENDING FORECAST", color = AccentTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Predicted Month-End Spend: ${CurrencyManager.format(forecast?.predictedTotal ?: 0.0)}",
-                            color = TextPrimary,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = if ((forecast?.confidenceScore ?: 0.0) > 0.0) {
-                                "Linear regression (${((forecast?.confidenceScore ?: 0.0) * 100).toInt()}% statistical fit)"
-                            } else {
-                                "Add transactions to generate a month-end forecast"
-                            },
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
-
-            // Real Anomaly Alert (only shown when backed by actual transaction history)
-            if (anomalies.isNotEmpty()) {
-                item {
-                    val anom = anomalies.first()
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = DangerRed.copy(alpha = 0.1f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, DangerRed.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = DangerRed)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text("Unusual Spending Detected (${anom.category})", color = DangerRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text(anom.reason, color = TextPrimary, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Prioritized Explainable AI Recommendations
-            if (insights.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "AI Recommendations (${insights.size})",
-                        color = GoldLight,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                items(insights, key = { "${it.id}_${it.supportingData}" }) { rec ->
-                    ExplainableRecommendationCard(rec = rec)
-                }
-            }
-
             // Chat Messages
             items(chatMessages) { msg ->
                 val isUser = msg.sender == "user"
@@ -280,6 +254,153 @@ fun AiInsightScreen(
                     .background(if (isLoadingReply) ChipBackground else AccentTeal)
             ) {
                 Icon(Icons.Default.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+
+    if (showRecommendationsDialog) {
+        AiRecommendationsDialog(
+            forecast = forecast,
+            anomalies = anomalies,
+            insights = insights,
+            onDismiss = { showRecommendationsDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun AiRecommendationsDialog(
+    forecast: SpendingForecast?,
+    anomalies: List<AnomalyItem>,
+    insights: List<ProactiveInsight>,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = DeepNavy),
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.84f)
+                .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Lightbulb, contentDescription = null, tint = GoldLight, modifier = Modifier.size(22.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text("AI Recommendations", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Text("ML Forecast & Explainable Insights", fontSize = 11.sp, color = TextSecondary)
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = CardDark),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("ML SPENDING FORECAST", color = AccentTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Predicted Month-End Spend: ${CurrencyManager.format(forecast?.predictedTotal ?: 0.0)}",
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = if ((forecast?.confidenceScore ?: 0.0) > 0.0) {
+                                        "Linear regression (${((forecast?.confidenceScore ?: 0.0) * 100).toInt()}% statistical fit)"
+                                    } else {
+                                        "Add transactions to generate a month-end forecast"
+                                    },
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (anomalies.isNotEmpty()) {
+                        item {
+                            val anom = anomalies.first()
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = DangerRed.copy(alpha = 0.1f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, DangerRed.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                            ) {
+                                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.WarningAmber, contentDescription = null, tint = DangerRed)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text("Unusual Spending Detected (${anom.category})", color = DangerRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Text(anom.reason, color = TextPrimary, fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (insights.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Prioritized Recommendations (${insights.size})",
+                                color = GoldLight,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        items(insights, key = { "${it.id}_${it.supportingData}" }) { rec ->
+                            ExplainableRecommendationCard(rec = rec)
+                        }
+                    } else {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = CardDark),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                            ) {
+                                Text(
+                                    text = "No recommendations yet. Add transactions, budgets, or savings records to generate personalized insights.",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

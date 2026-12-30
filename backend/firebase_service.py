@@ -51,9 +51,14 @@ class FirebaseDataService:
 
     def verify_id_token(self, id_token: str) -> Optional[str]:
         """Verify a Firebase Auth ID token via Identity Toolkit and return the verified email."""
+        email, _ = self.verify_id_token_with_status(id_token)
+        return email
+
+    def verify_id_token_with_status(self, id_token: str) -> tuple[Optional[str], bool]:
+        """Verify a Firebase Auth ID token and return (email, email_verified)."""
         token = (id_token or "").strip()
         if not token:
-            return None
+            return None, False
         url = f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={FIREBASE_API_KEY}"
         try:
             req_data = json.dumps({"idToken": token}).encode("utf-8")
@@ -68,10 +73,12 @@ class FirebaseDataService:
                     data = json.loads(resp.read().decode("utf-8"))
                     users = data.get("users") or []
                     if users and users[0].get("email"):
-                        return str(users[0]["email"]).lower().strip()
+                        email = str(users[0]["email"]).lower().strip()
+                        email_verified = bool(users[0].get("emailVerified", False))
+                        return email, email_verified
         except Exception:
             pass
-        return None
+        return None, False
 
     def _firestore_query(self, collection: str, user_email: str) -> Optional[List[Dict[str, Any]]]:
         url = f"{FIRESTORE_BASE_URL}:runQuery?key={FIREBASE_API_KEY}"
@@ -312,6 +319,7 @@ class FirebaseDataService:
         cloud_docs = self._firestore_query("budgets", clean_email)
         if cloud_docs is not None:
             txs = self.get_user_transactions(clean_email)
+            cur_month = datetime.now().strftime("%Y-%m")
             budgets = []
             for doc in cloud_docs:
                 f = doc.get("fields", {})
@@ -320,7 +328,9 @@ class FirebaseDataService:
                 spent = sum(
                     float(t.get("amount", 0))
                     for t in txs
-                    if t.get("type", "").lower() == "expense" and t.get("category", "").lower() == cat.lower()
+                    if t.get("type", "").lower() == "expense"
+                    and t.get("category", "").lower() == cat.lower()
+                    and str(t.get("date", "")).startswith(cur_month)
                 )
                 budgets.append({
                     "id": self._field_str(f, "id", doc_id),

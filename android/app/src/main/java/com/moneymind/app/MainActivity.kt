@@ -145,8 +145,13 @@ class MainActivity : ComponentActivity() {
                             onLoginClick = { email, pass, callback ->
                                 coroutineScope.launch {
                                     val result = FirebaseRepository.loginUser(email, pass)
-                                    if (result.isSuccess) callback(result.getOrNull(), null)
-                                    else callback(null, result.exceptionOrNull()?.message ?: "Login failed")
+                                    if (result.isSuccess) {
+                                        callback(result.getOrNull(), null, false)
+                                    } else {
+                                        val err = result.exceptionOrNull()
+                                        val needsVerify = err is com.moneymind.app.data.firebase.EmailNotVerifiedException
+                                        callback(null, err?.message ?: "Login failed", needsVerify)
+                                    }
                                 }
                             },
                             onRegisterClick = { name, email, pass, callback ->
@@ -154,6 +159,26 @@ class MainActivity : ComponentActivity() {
                                     val result = FirebaseRepository.registerUser(name, email, pass)
                                     if (result.isSuccess) callback(result.getOrNull(), null)
                                     else callback(null, result.exceptionOrNull()?.message ?: "Registration failed")
+                                }
+                            },
+                            onResendVerificationClick = { callback ->
+                                coroutineScope.launch {
+                                    val result = FirebaseRepository.resendVerificationEmail()
+                                    if (result.isSuccess) {
+                                        callback(true, result.getOrNull() ?: "Verification email sent successfully. Please check your inbox.")
+                                    } else {
+                                        callback(false, result.exceptionOrNull()?.message ?: "Failed to send verification email.")
+                                    }
+                                }
+                            },
+                            onCheckVerifiedClick = { callback ->
+                                coroutineScope.launch {
+                                    val result = FirebaseRepository.checkVerificationAndCompleteLogin()
+                                    if (result.isSuccess) {
+                                        callback(result.getOrNull(), null)
+                                    } else {
+                                        callback(null, result.exceptionOrNull()?.message ?: "Email not verified yet.")
+                                    }
                                 }
                             }
                         )

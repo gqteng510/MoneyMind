@@ -327,25 +327,12 @@ fun DashboardScreen(
         // 2. Quick Actions (4-Column Maybank-Style Grid on existing Blue background)
         item {
             Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Quick Actions",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = TextPrimary
-                    )
-                    Text(
-                        text = "View All",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AccentTeal,
-                        modifier = Modifier.clickable { onNavigateToBudget() }
-                    )
-                }
+                Text(
+                    text = "Quick Actions",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TextPrimary
+                )
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -474,7 +461,7 @@ fun DashboardScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("Income", fontSize = 11.sp, color = TextSecondary)
+                                Text("Income (Month)", fontSize = 11.sp, color = TextSecondary)
                                 Text(
                                     text = if (hideBalance) CurrencyManager.formatMasked("+") else CurrencyManager.formatSigned(totalIncome, isExpense = false),
                                     fontSize = 15.sp,
@@ -496,7 +483,7 @@ fun DashboardScreen(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("Expenses", fontSize = 11.sp, color = TextSecondary)
+                                Text("Expenses (Month)", fontSize = 11.sp, color = TextSecondary)
                                 Text(
                                     text = if (hideBalance) CurrencyManager.formatMasked("-") else CurrencyManager.formatSigned(totalExpenses, isExpense = true),
                                     fontSize = 15.sp,

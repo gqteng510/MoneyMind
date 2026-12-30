@@ -69,10 +69,12 @@ private val ChartPalette = listOf(
 @Composable
 fun AnalysisScreen(summary: DashboardSummaryResponse?) {
     val txs = summary?.recentTransactions ?: emptyList()
+    val currentMonthPrefix = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date())
+    val currentMonthTxs = txs.filter { it.date.startsWith(currentMonthPrefix) }
     val totalIncome = summary?.totalIncome ?: 0.0
     val totalExpenses = summary?.totalExpenses ?: 0.0
     val netBalance = summary?.totalBalance ?: (totalIncome - totalExpenses)
-    val orderedCategories = computeOrderedCategorySpending(txs, totalExpenses)
+    val orderedCategories = computeOrderedCategorySpending(currentMonthTxs, totalExpenses)
 
     val incomeCount = txs.count { it.type.equals("income", ignoreCase = true) }
     val expenseCount = txs.count { it.type.equals("expense", ignoreCase = true) }

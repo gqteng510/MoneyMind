@@ -4,10 +4,16 @@ import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.moneymind.app.data.model.*
 import com.moneymind.app.utils.CurrencyManager
+import com.moneymind.app.utils.EmailValidationUtils
 import com.moneymind.app.utils.ValidImportedTransaction
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
+
+class EmailNotVerifiedException(
+    val email: String,
+    message: String
+) : Exception(message)
 
 object FirebaseRepository {
     private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
@@ -20,7 +26,11 @@ object FirebaseRepository {
     }
 
     suspend fun registerUser(name: String, email: String, pass: String): Result<User> {
-        val cleanEmail = email.trim().lowercase()
+        val validation = EmailValidationUtils.validate(email)
+        if (!validation.isValid) {
+            return Result.failure(Exception(validation.errorMessage ?: "Please enter a valid email address. Check your email domain and try again."))
+        }
+        val cleanEmail = validation.normalizedEmail
         val cleanName = name.trim().ifBlank { cleanEmail.substringBefore("@") }
 
         return try {
@@ -35,9 +45,11 @@ object FirebaseRepository {
             }
 
             var uid = "usr_${System.currentTimeMillis()}"
+            var createdSession: FirebaseRestClient.AuthSession? = null
             try {
                 val session = FirebaseRestClient.signUp(cleanEmail, pass)
                 uid = session.uid
+                createdSession = session
             } catch (e: FirebaseRestClient.AuthException) {
                 if (e.code != "OPERATION_NOT_ALLOWED") {
                     return Result.failure(Exception(e.message ?: "Registration failed"))
@@ -57,7 +69,19 @@ object FirebaseRepository {
             )
             FirebaseRestClient.setDocument("users", cleanEmail, userMap)
 
-            // New user starts completely fresh: NO seeded transactions and NO seeded budgets.
+            // Send native Firebase verification email and hold session until verified
+            if (createdSession != null) {
+                try {
+                    FirebaseRestClient.sendEmailVerification(createdSession.idToken)
+                } catch (e: Exception) {
+                    FirebaseRestClient.moveSessionToPendingVerification(createdSession)
+                    return Result.failure(
+                        Exception("Account created, but we could not send the verification email: ${e.message ?: "network error"}. Please tap Resend Verification Email.")
+                    )
+                }
+                FirebaseRestClient.moveSessionToPendingVerification(createdSession)
+            }
+
             Result.success(User(uid = uid, name = cleanName, email = cleanEmail, totalIncome = 0.0))
         } catch (e: Exception) {
             Result.failure(e)
@@ -77,8 +101,23 @@ object FirebaseRepository {
                 authError = e
             }
 
-            // 2. Look up user document on live Firestore server
-            val doc = FirebaseRestClient.getDocument("users", cleanEmail)
+            // 2. Enforce email verification for Firebase Auth accounts before loading protected data
+            if (authSession != null && !authSession.emailVerified) {
+                FirebaseRestClient.moveSessionToPendingVerification(authSession)
+                return Result.failure(
+                    EmailNotVerifiedException(
+                        email = cleanEmail,
+                        message = "Your email address has not been verified yet. Please check your inbox and verify your email before logging in."
+                    )
+                )
+            }
+
+            // 3. Look up user document on live Firestore server
+            val doc = try {
+                FirebaseRestClient.getDocument("users", cleanEmail)
+            } catch (_: Exception) {
+                null
+            }
 
             if (doc == null) {
                 if (authSession != null) {
@@ -99,13 +138,13 @@ object FirebaseRepository {
                     )
                 }
                 return Result.failure(
-                    Exception("Account not found in Firebase. Please register a new account first before logging in to the dashboard.")
+                    Exception(authError?.message ?: "Account not found in Firebase. Please register a new account first before logging in to the dashboard.")
                 )
             }
 
             val fields = FirebaseRestClient.fieldsOf(doc)
 
-            // 3. Validate credentials (Firebase Auth is authoritative when signed in; otherwise check Firestore password)
+            // 4. Validate credentials for legacy Firestore-only accounts
             if (authSession == null) {
                 val savedPassword = FirebaseRestClient.getString(fields, "password")
                 if (!savedPassword.isNullOrEmpty() && savedPassword != pass) {
@@ -114,28 +153,86 @@ object FirebaseRepository {
                 if (authError?.code == "INVALID_LOGIN_CREDENTIALS" || authError?.code == "INVALID_PASSWORD") {
                     return Result.failure(Exception("Incorrect password. Please verify your credentials and try again."))
                 }
-                // Legacy Firestore-only account created before Email/Password Auth was enabled:
-                // enroll in Firebase Auth now so changePassword/deleteAccount work seamlessly.
+                // Legacy Firestore-only account: enroll in Firebase Auth and require email verification
                 try {
                     val created = FirebaseRestClient.signUp(cleanEmail, pass)
-                    authSession = created
                     FirebaseRestClient.setDocument(
                         collection = "users",
                         docId = cleanEmail,
                         fields = mapOf("uid" to created.uid),
                         updateMaskFields = listOf("uid")
                     )
+                    try {
+                        FirebaseRestClient.sendEmailVerification(created.idToken)
+                    } catch (_: Exception) {}
+                    FirebaseRestClient.moveSessionToPendingVerification(created)
+                    return Result.failure(
+                        EmailNotVerifiedException(
+                            email = cleanEmail,
+                            message = "Your email address has not been verified yet. Please check your inbox and verify your email before logging in."
+                        )
+                    )
                 } catch (_: Exception) {
-                    // Keep Firestore login working if Auth enrollment fails
+                    return Result.failure(Exception(authError?.message ?: "Authentication failed. Please try again."))
                 }
             }
 
             val name = FirebaseRestClient.getString(fields, "name") ?: cleanEmail.substringBefore("@")
-            val uid = authSession?.uid ?: FirebaseRestClient.getString(fields, "uid") ?: "usr_${cleanEmail.hashCode()}"
+            val uid = authSession.uid
             val income = FirebaseRestClient.getDouble(fields, "total_income") ?: 0.0
             Result.success(User(uid = uid, name = name, email = cleanEmail, totalIncome = income))
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun resendVerificationEmail(): Result<String> {
+        return try {
+            val updated = FirebaseRestClient.refreshPendingSessionAndCheckVerified()
+            if (updated.emailVerified) {
+                return Result.success("Your email is already verified! Tap \"I've Verified My Email\" to continue.")
+            }
+            FirebaseRestClient.sendEmailVerification(updated.idToken)
+            Result.success("Verification email sent successfully. Please check your inbox.")
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to send verification email. Please check your network and try again."))
+        }
+    }
+
+    suspend fun checkVerificationAndCompleteLogin(): Result<User> {
+        return try {
+            val updated = FirebaseRestClient.refreshPendingSessionAndCheckVerified()
+            if (!updated.emailVerified) {
+                return Result.failure(
+                    Exception("Your email is not verified yet. Please check your inbox and click the verification link.")
+                )
+            }
+            FirebaseRestClient.promotePendingVerificationSession(updated)
+            val cleanEmail = updated.email.trim().lowercase()
+            val doc = try {
+                FirebaseRestClient.getDocument("users", cleanEmail)
+            } catch (_: Exception) {
+                null
+            }
+            if (doc == null) {
+                val defaultName = cleanEmail.substringBefore("@")
+                val userMap = hashMapOf<String, Any?>(
+                    "uid" to updated.uid,
+                    "name" to defaultName,
+                    "email" to cleanEmail,
+                    "total_income" to 0.0,
+                    "total_balance" to 0.0,
+                    "created_at" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+                )
+                FirebaseRestClient.setDocument("users", cleanEmail, userMap)
+                return Result.success(User(uid = updated.uid, name = defaultName, email = cleanEmail, totalIncome = 0.0))
+            }
+            val fields = FirebaseRestClient.fieldsOf(doc)
+            val name = FirebaseRestClient.getString(fields, "name") ?: cleanEmail.substringBefore("@")
+            val income = FirebaseRestClient.getDouble(fields, "total_income") ?: 0.0
+            Result.success(User(uid = updated.uid, name = name, email = cleanEmail, totalIncome = income))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Unable to check verification status. Please check your connection."))
         }
     }
 
@@ -175,10 +272,16 @@ object FirebaseRepository {
                 BudgetItem(id, cat, limit, spent, color)
             }
 
-            // Recalculate spent accurately from actual expense transactions
+            val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+
+            // Recalculate spent accurately from current-month expense transactions
             budgets = budgets.map { b ->
                 val actualSpent = transactions
-                    .filter { it.type.equals("expense", ignoreCase = true) && it.category.equals(b.category, ignoreCase = true) }
+                    .filter {
+                        it.type.equals("expense", ignoreCase = true) &&
+                            it.category.equals(b.category, ignoreCase = true) &&
+                            it.date.startsWith(currentMonthPrefix)
+                    }
                     .sumOf { it.amount }
                 b.copy(spent = actualSpent)
             }
@@ -202,7 +305,6 @@ object FirebaseRepository {
             val userFields = userDoc?.let { FirebaseRestClient.fieldsOf(it) }
             val monthlySavingsGoal = max(0.0, userFields?.let { FirebaseRestClient.getDouble(it, "monthly_savings_goal") } ?: 0.0)
 
-            val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
             val monthlySavingsRecords = savingsRecords.filter { it.date.startsWith(currentMonthPrefix) }
             val actualMonthlySavings = monthlySavingsRecords.sumOf { it.amount }
             val totalAccumulatedSavings = savingsRecords.sumOf { it.amount }
@@ -216,16 +318,20 @@ object FirebaseRepository {
                 0.0
             }
 
-            // 3. Compute real-time totals (Remaining Balance = Income - Expenses; never double-deduct savings)
-            val totalIncome = transactions
+            // 3. Compute carried-forward balance (all-time) and current-month cash flow (Income/Expenses)
+            val allTimeIncome = transactions
                 .filter { it.type.equals("income", ignoreCase = true) }
                 .sumOf { it.amount }
 
-            val totalExpenses = transactions
+            val allTimeExpenses = transactions
                 .filter { it.type.equals("expense", ignoreCase = true) }
                 .sumOf { it.amount }
 
-            val totalBalance = totalIncome - totalExpenses
+            val totalBalance = allTimeIncome - allTimeExpenses
+            val totalIncome = monthlyIncome
+            val totalExpenses = transactions
+                .filter { it.type.equals("expense", ignoreCase = true) && it.date.startsWith(currentMonthPrefix) }
+                .sumOf { it.amount }
 
             // 4. Calculate smart AI Forecast & Velocity
             val cal = Calendar.getInstance()

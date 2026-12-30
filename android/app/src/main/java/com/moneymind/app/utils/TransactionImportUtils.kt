@@ -53,10 +53,16 @@ object TransactionImportUtils {
         "Housing",
         "Bills & Utilities",
         "Transportation",
+        "Education",
+        "Healthcare",
         "Entertainment",
         "Shopping",
         "Salary",
-        "Investment"
+        "Allowance",
+        "Scholarship",
+        "Freelance",
+        "Investment",
+        "Bonus"
     )
 
     private val CATEGORY_ALIASES = mapOf(
@@ -70,11 +76,21 @@ object TransactionImportUtils {
         "utilities" to "Bills & Utilities",
         "transport" to "Transportation",
         "transportation" to "Transportation",
+        "education" to "Education",
+        "educational" to "Education",
+        "tuition" to "Education",
+        "health" to "Healthcare",
+        "healthcare" to "Healthcare",
+        "medical" to "Healthcare",
         "entertainment" to "Entertainment",
         "shopping" to "Shopping",
         "salary" to "Salary",
         "income" to "Salary",
-        "investment" to "Investment"
+        "allowance" to "Allowance",
+        "scholarship" to "Scholarship",
+        "freelance" to "Freelance",
+        "investment" to "Investment",
+        "bonus" to "Bonus"
     )
 
     private val DATE_INPUT_FORMATS = listOf(

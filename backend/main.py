@@ -110,9 +110,14 @@ def verify_user_access(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing Firebase authorization token")
     token = authorization.split(" ", 1)[1].strip()
-    verified_email = firebase_service.verify_id_token(token)
+    verified_email, email_verified = firebase_service.verify_id_token_with_status(token)
     if not verified_email:
         raise HTTPException(status_code=401, detail="Invalid or expired Firebase authorization token")
+    if not email_verified:
+        raise HTTPException(
+            status_code=403,
+            detail="Email address is not verified. Please verify your email before accessing MoneyMind."
+        )
     if verified_email != clean_email:
         raise HTTPException(status_code=403, detail="Access denied: email does not match authenticated user")
     firebase_service.set_request_id_token(token)
@@ -194,9 +199,20 @@ def get_dashboard_summary(email: str = Depends(verify_user_access)):
     budgets = firebase_service.get_user_budgets(email)
     sav = _build_savings_summary(email, txs)
 
-    total_income = sum(float(t["amount"]) for t in txs if t.get("type") == "income")
-    total_expenses = sum(float(t["amount"]) for t in txs if t.get("type") == "expense")
-    total_balance = total_income - total_expenses
+    cur_month = datetime.now().strftime("%Y-%m")
+    all_time_income = sum(float(t["amount"]) for t in txs if t.get("type") == "income")
+    all_time_expenses = sum(float(t["amount"]) for t in txs if t.get("type") == "expense")
+    total_balance = all_time_income - all_time_expenses
+    total_income = sum(
+        float(t["amount"])
+        for t in txs
+        if t.get("type") == "income" and str(t.get("date", "")).startswith(cur_month)
+    )
+    total_expenses = sum(
+        float(t["amount"])
+        for t in txs
+        if t.get("type") == "expense" and str(t.get("date", "")).startswith(cur_month)
+    )
 
     forecast = ml_engine.predict_month_end_spending(txs)
     anomalies = ml_engine.detect_anomalies(txs)

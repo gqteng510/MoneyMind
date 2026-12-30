@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,25 +32,43 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneymind.app.R
 import com.moneymind.app.data.model.User
 import com.moneymind.app.ui.theme.*
+import com.moneymind.app.utils.EmailValidationUtils
+import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
     onAuthSuccess: (User) -> Unit,
-    onLoginClick: (email: String, pass: String, (User?, String?) -> Unit) -> Unit,
-    onRegisterClick: (name: String, email: String, pass: String, (User?, String?) -> Unit) -> Unit
+    onLoginClick: (email: String, pass: String, (User?, String?, Boolean) -> Unit) -> Unit,
+    onRegisterClick: (name: String, email: String, pass: String, (User?, String?) -> Unit) -> Unit,
+    onResendVerificationClick: ((Boolean, String) -> Unit) -> Unit = { cb -> cb(false, "Resend unavailable") },
+    onCheckVerifiedClick: ((User?, String?) -> Unit) -> Unit = { cb -> cb(null, "Verification check unavailable") }
 ) {
     var isRegisterMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var confirmPasswordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
+    var pendingVerificationEmail by remember { mutableStateOf<String?>(null) }
+    var resendCooldownSeconds by remember { mutableStateOf(0) }
+    var isVerificationBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(resendCooldownSeconds) {
+        if (resendCooldownSeconds > 0) {
+            delay(1000L)
+            resendCooldownSeconds -= 1
+        }
+    }
 
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -56,36 +76,58 @@ fun AuthScreen(
         keyboardController?.hide()
         val cleanEmail = email.replace("\n", "").replace("\r", "").trim()
         val cleanPass = password.replace("\n", "").replace("\r", "")
+        val cleanConfirmPass = confirmPassword.replace("\n", "").replace("\r", "")
         val cleanName = name.replace("\n", "").replace("\r", "").trim()
 
         errorMessage = null
         successMessage = null
         isLoading = true
         if (isRegisterMode) {
-            if (cleanName.isBlank() || cleanEmail.isBlank() || cleanPass.length < 6) {
-                errorMessage = "Please enter valid name, email & min 6-char password"
+            val emailCheck = EmailValidationUtils.validate(cleanEmail)
+            if (cleanName.length < 2) {
+                errorMessage = "Please enter your full name (at least 2 characters)"
+                isLoading = false
+            } else if (!emailCheck.isValid) {
+                errorMessage = emailCheck.errorMessage
+                isLoading = false
+            } else if (cleanPass.length < 6) {
+                errorMessage = "Password must be at least 6 characters"
+                isLoading = false
+            } else if (cleanPass != cleanConfirmPass) {
+                errorMessage = "Passwords do not match. Please re-enter to confirm."
                 isLoading = false
             } else {
-                onRegisterClick(cleanName, cleanEmail, cleanPass) { user, err ->
+                onRegisterClick(cleanName, emailCheck.normalizedEmail, cleanPass) { user, err ->
                     isLoading = false
                     if (user != null) {
                         isRegisterMode = false
-                        successMessage = "Account registered successfully in Firebase! Please sign in with your credentials to access the dashboard."
+                        confirmPassword = ""
+                        pendingVerificationEmail = emailCheck.normalizedEmail
+                        resendCooldownSeconds = 60
+                        successMessage = "Your account has been created successfully. Please check your email and click the verification link before logging in."
                     } else {
                         errorMessage = err ?: "Registration failed"
                     }
                 }
             }
         } else {
-            if (cleanEmail.isBlank() || cleanPass.isBlank()) {
-                errorMessage = "Please enter email and password"
+            val emailCheck = EmailValidationUtils.validate(cleanEmail)
+            if (!emailCheck.isValid) {
+                errorMessage = emailCheck.errorMessage
+                isLoading = false
+            } else if (cleanPass.length < 6) {
+                errorMessage = "Password must be at least 6 characters"
                 isLoading = false
             } else {
-                onLoginClick(cleanEmail, cleanPass) { user, err ->
+                onLoginClick(emailCheck.normalizedEmail, cleanPass) { user, err, needsVerification ->
                     isLoading = false
                     if (user != null) {
+                        pendingVerificationEmail = null
                         onAuthSuccess(user)
                     } else {
+                        if (needsVerification) {
+                            pendingVerificationEmail = emailCheck.normalizedEmail
+                        }
                         errorMessage = err ?: "Account not found in Firebase. Please register a new account first."
                     }
                 }
@@ -165,7 +207,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (!isRegisterMode) AccentTeal else Color.Transparent)
+                                .background(if (!isRegisterMode) AccentGold else Color.Transparent)
                                 .clickable {
                                     isRegisterMode = false
                                     errorMessage = null
@@ -176,7 +218,7 @@ fun AuthScreen(
                         ) {
                             Text(
                                 "Login",
-                                color = if (!isRegisterMode) Color.White else TextSecondary,
+                                color = if (!isRegisterMode) DeepNavy else TextSecondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -184,7 +226,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (isRegisterMode) AccentTeal else Color.Transparent)
+                                .background(if (isRegisterMode) AccentGold else Color.Transparent)
                                 .clickable {
                                     isRegisterMode = true
                                     errorMessage = null
@@ -195,7 +237,7 @@ fun AuthScreen(
                         ) {
                             Text(
                                 "Register",
-                                color = if (isRegisterMode) Color.White else TextSecondary,
+                                color = if (isRegisterMode) DeepNavy else TextSecondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -208,6 +250,13 @@ fun AuthScreen(
                             value = name,
                             onValueChange = { name = it.replace("\n", "").replace("\r", "") },
                             label = { Text("Full Name") },
+                            supportingText = {
+                                Text(
+                                    "Format: At least 2 characters (e.g. Ali Ahmad)",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = AccentTeal) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
@@ -220,13 +269,20 @@ fun AuthScreen(
                                 unfocusedTextColor = TextPrimary
                             )
                         )
-                        Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                     }
 
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it.replace("\n", "").replace("\r", "").trim() },
                         label = { Text("Email Address") },
+                        supportingText = {
+                            Text(
+                                "Format: name@domain (e.g. @gmail.com, @yahoo.com.my, @edu.my)",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = AccentTeal) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
@@ -240,28 +296,86 @@ fun AuthScreen(
                         )
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it.replace("\n", "").replace("\r", "") },
                         label = { Text("Password") },
-                        visualTransformation = PasswordVisualTransformation(),
+                        supportingText = {
+                            Text(
+                                "Format: Minimum 6 characters",
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = AccentTeal) },
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = TextSecondary
+                                )
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
+                            imeAction = if (isRegisterMode) ImeAction.Next else ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = { performSubmit() }
+                            onDone = { if (!isRegisterMode) performSubmit() }
                         ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary
                         )
                     )
+
+                    if (isRegisterMode) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val passwordMismatch = confirmPassword.isNotEmpty() && confirmPassword != password
+                        OutlinedTextField(
+                            value = confirmPassword,
+                            onValueChange = { confirmPassword = it.replace("\n", "").replace("\r", "") },
+                            label = { Text("Confirm Password") },
+                            isError = passwordMismatch,
+                            supportingText = {
+                                Text(
+                                    text = if (passwordMismatch) "Passwords do not match" else "Re-enter your password to confirm",
+                                    color = if (passwordMismatch) DangerRed else TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            visualTransformation = if (confirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = AccentTeal) },
+                            trailingIcon = {
+                                IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
+                                    Icon(
+                                        imageVector = if (confirmPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (confirmPasswordVisible) "Hide confirm password" else "Show confirm password",
+                                        tint = TextSecondary
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { performSubmit() }
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary
+                            )
+                        )
+                    }
 
                     // Success Message Banner (e.g. after registering)
                     if (successMessage != null) {
@@ -327,6 +441,94 @@ fun AuthScreen(
                         }
                     }
 
+                    // Verification Actions Card (when awaiting email verification)
+                    if (pendingVerificationEmail != null && !isRegisterMode) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF1A2538)),
+                            border = BorderStroke(1.dp, AccentGold.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Email Verification Required (${pendingVerificationEmail})",
+                                    color = GoldLight,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Button(
+                                    onClick = {
+                                        isVerificationBusy = true
+                                        errorMessage = null
+                                        successMessage = null
+                                        onCheckVerifiedClick { verifiedUser, err ->
+                                            isVerificationBusy = false
+                                            if (verifiedUser != null) {
+                                                pendingVerificationEmail = null
+                                                onAuthSuccess(verifiedUser)
+                                            } else {
+                                                errorMessage = err ?: "Your email is not verified yet. Please check your inbox."
+                                            }
+                                        }
+                                    },
+                                    enabled = !isVerificationBusy,
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentGold),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (isVerificationBusy) {
+                                        CircularProgressIndicator(color = DeepNavy, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
+                                    Text(
+                                        text = "I've Verified My Email",
+                                        color = DeepNavy,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        isVerificationBusy = true
+                                        errorMessage = null
+                                        successMessage = null
+                                        onResendVerificationClick { ok, msg ->
+                                            isVerificationBusy = false
+                                            if (ok) {
+                                                resendCooldownSeconds = 60
+                                                successMessage = msg
+                                            } else {
+                                                errorMessage = msg
+                                            }
+                                        }
+                                    },
+                                    enabled = resendCooldownSeconds == 0 && !isVerificationBusy,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (resendCooldownSeconds == 0) AccentGold else TextMuted
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (resendCooldownSeconds > 0) {
+                                            "Resend Verification Email (${resendCooldownSeconds}s)"
+                                        } else {
+                                            "Resend Verification Email"
+                                        },
+                                        color = if (resendCooldownSeconds == 0) GoldLight else TextMuted,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(24.dp))
 
                     Button(
@@ -335,15 +537,15 @@ fun AuthScreen(
                             .fillMaxWidth()
                             .height(52.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold),
                         enabled = !isLoading
                     ) {
                         if (isLoading) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                            CircularProgressIndicator(color = DeepNavy, modifier = Modifier.size(24.dp))
                         } else {
                             Text(
                                 text = if (isRegisterMode) "Create Account" else "Sign In to MoneyMind",
-                                color = Color.White,
+                                color = DeepNavy,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )

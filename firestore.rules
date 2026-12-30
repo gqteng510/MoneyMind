@@ -9,33 +9,39 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email == emailValue;
     }
 
+    function isVerifiedOwnerEmail(emailValue) {
+      return isOwnerEmail(emailValue) && request.auth.token.email_verified == true;
+    }
+
     // User profiles are keyed by lowercase email
+    // Allow initial creation on sign-up, but require verified email for reading or modifying profile data
     match /users/{userEmail} {
-      allow read, write: if isOwnerEmail(userEmail);
+      allow create: if isOwnerEmail(userEmail);
+      allow read, update, delete: if isVerifiedOwnerEmail(userEmail);
     }
 
-    // Transactions belong strictly to the authenticated user's email
+    // Transactions belong strictly to the authenticated & verified user's email
     match /transactions/{txId} {
-      allow read, delete: if isOwnerEmail(resource.data.user_email);
-      allow create: if isOwnerEmail(request.resource.data.user_email);
-      allow update: if isOwnerEmail(resource.data.user_email)
-        && isOwnerEmail(request.resource.data.user_email);
+      allow read, delete: if isVerifiedOwnerEmail(resource.data.user_email);
+      allow create: if isVerifiedOwnerEmail(request.resource.data.user_email);
+      allow update: if isVerifiedOwnerEmail(resource.data.user_email)
+        && isVerifiedOwnerEmail(request.resource.data.user_email);
     }
 
-    // Budgets belong strictly to the authenticated user's email
+    // Budgets belong strictly to the authenticated & verified user's email
     match /budgets/{budgetId} {
-      allow read, delete: if isOwnerEmail(resource.data.user_email);
-      allow create: if isOwnerEmail(request.resource.data.user_email);
-      allow update: if isOwnerEmail(resource.data.user_email)
-        && isOwnerEmail(request.resource.data.user_email);
+      allow read, delete: if isVerifiedOwnerEmail(resource.data.user_email);
+      allow create: if isVerifiedOwnerEmail(request.resource.data.user_email);
+      allow update: if isVerifiedOwnerEmail(resource.data.user_email)
+        && isVerifiedOwnerEmail(request.resource.data.user_email);
     }
 
-    // Savings records belong strictly to the authenticated user's email
+    // Savings records belong strictly to the authenticated & verified user's email
     match /savings/{savingsId} {
-      allow read, delete: if isOwnerEmail(resource.data.user_email);
-      allow create: if isOwnerEmail(request.resource.data.user_email);
-      allow update: if isOwnerEmail(resource.data.user_email)
-        && isOwnerEmail(request.resource.data.user_email);
+      allow read, delete: if isVerifiedOwnerEmail(resource.data.user_email);
+      allow create: if isVerifiedOwnerEmail(request.resource.data.user_email);
+      allow update: if isVerifiedOwnerEmail(resource.data.user_email)
+        && isVerifiedOwnerEmail(request.resource.data.user_email);
     }
   }
 }
