@@ -4,6 +4,7 @@ Integrates Firebase Authentication & Cloud Firestore database with
 live Google Cloud Firestore REST API and resilient local caching.
 """
 
+from datetime import datetime
 import contextvars
 import os
 import json
