@@ -13,8 +13,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -40,11 +42,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.moneymind.app.data.model.FinancialReport
+import com.moneymind.app.data.model.RecurringTransaction
 import com.moneymind.app.data.model.SavingsRecord
+import com.moneymind.app.data.model.TransactionItem
 import com.moneymind.app.notifications.NotificationHelper
 import com.moneymind.app.ui.theme.*
+import com.moneymind.app.utils.CategorySuggestionUtils
 import com.moneymind.app.utils.CurrencyManager
 import com.moneymind.app.utils.CurrencyUnit
+import com.moneymind.app.utils.RecurringUtils
 import com.moneymind.app.utils.ReportPdfExporter
 import com.moneymind.app.utils.TransactionImportPreview
 import com.moneymind.app.utils.TransactionImportUtils
@@ -55,6 +61,133 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DatePickerField(
+    value: String,
+    label: String,
+    onDateSelected: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholderText: String = "Select date",
+    enabled: Boolean = true,
+    allowClear: Boolean = false
+) {
+    var showPicker by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            label = { Text(label) },
+            placeholder = { Text(placeholderText) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.CalendarToday,
+                    contentDescription = "Select date",
+                    tint = AccentTeal,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            trailingIcon = if (allowClear && value.isNotBlank() && enabled) {
+                {
+                    IconButton(onClick = { onDateSelected("") }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear date",
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            } else null,
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                disabledTextColor = TextSecondary
+            )
+        )
+        // Transparent click overlay so tapping anywhere on the field opens the calendar
+        if (enabled) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(end = if (allowClear && value.isNotBlank()) 44.dp else 0.dp)
+                    .clickable { showPicker = true }
+            )
+        }
+    }
+
+    if (showPicker) {
+        val utcFmt = remember {
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+                isLenient = false
+            }
+        }
+        val initialMillis = remember(value) {
+            try {
+                if (value.isNotBlank()) utcFmt.parse(value.trim())?.time else null
+            } catch (_: Exception) {
+                null
+            } ?: run {
+                val todayMy = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("Asia/Kuala_Lumpur")
+                }.format(Date())
+                utcFmt.parse(todayMy)?.time
+            }
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+
+        DatePickerDialog(
+            onDismissRequest = { showPicker = false },
+            colors = DatePickerDefaults.colors(containerColor = CardDark),
+            confirmButton = {
+                Button(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            onDateSelected(utcFmt.format(Date(millis)))
+                        }
+                        showPicker = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
+                ) {
+                    Text("OK", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = CardDark,
+                    titleContentColor = TextPrimary,
+                    headlineContentColor = GoldLight,
+                    weekdayContentColor = TextSecondary,
+                    subheadContentColor = TextSecondary,
+                    yearContentColor = TextPrimary,
+                    currentYearContentColor = AccentTeal,
+                    selectedYearContainerColor = AccentTeal,
+                    selectedYearContentColor = Color.White,
+                    dayContentColor = TextPrimary,
+                    selectedDayContainerColor = AccentTeal,
+                    selectedDayContentColor = Color.White,
+                    todayContentColor = GoldLight,
+                    todayDateBorderColor = GoldLight
+                )
+            )
+        }
+    }
+}
 
 private fun formatCentDigits(digits: String): String {
     val clean = digits.filter { it.isDigit() }.trimStart('0')
@@ -223,6 +356,7 @@ fun AddTransactionDialog(
     var selectedType by remember { mutableStateOf("expense") }
     var selectedCategory by remember { mutableStateOf("Food & Dining") }
     var customCategory by remember { mutableStateOf("") }
+    var hasManualCategoryOverride by remember { mutableStateOf(false) }
 
     val expenseCategories = listOf(
         "Food & Dining",
@@ -321,6 +455,12 @@ fun AddTransactionDialog(
                                             selectedCategory = nextCategories.first()
                                             customCategory = ""
                                         }
+                                        if (!hasManualCategoryOverride) {
+                                            val suggested = CategorySuggestionUtils.suggestCategory(title, typeVal)
+                                            if (suggested != null && suggested in nextCategories) {
+                                                selectedCategory = suggested
+                                            }
+                                        }
                                     }
                                 }
                                 .padding(vertical = 8.dp),
@@ -339,7 +479,16 @@ fun AddTransactionDialog(
 
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it.replace("\n", "").replace("\r", "") },
+                    onValueChange = { newTitle ->
+                        val cleaned = newTitle.replace("\n", "").replace("\r", "")
+                        title = cleaned
+                        if (!hasManualCategoryOverride) {
+                            val suggested = CategorySuggestionUtils.suggestCategory(cleaned, selectedType)
+                            if (suggested != null && suggested in categories) {
+                                selectedCategory = suggested
+                            }
+                        }
+                    },
                     label = { Text(if (selectedType == "income") "Title (e.g. Monthly Salary)" else "Title (e.g. Grocery Store)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
@@ -368,6 +517,7 @@ fun AddTransactionDialog(
                     accentColor = AccentTeal,
                     onSelect = {
                         selectedCategory = it
+                        hasManualCategoryOverride = true
                         if (it != "Other") {
                             customCategory = ""
                         }
@@ -422,6 +572,236 @@ fun AddTransactionDialog(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
                     ) {
+                        Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EditTransactionDialog(
+    transaction: TransactionItem,
+    isSaving: Boolean = false,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (title: String, amount: Double, type: String, category: String, date: String) -> Unit
+) {
+    val expenseCategories = listOf(
+        "Food & Dining",
+        "Housing",
+        "Bills & Utilities",
+        "Transportation",
+        "Education",
+        "Healthcare",
+        "Entertainment",
+        "Shopping",
+        "Other"
+    )
+    val incomeCategories = listOf(
+        "Salary",
+        "Allowance",
+        "Scholarship",
+        "Freelance",
+        "Investment",
+        "Bonus",
+        "Other"
+    )
+
+    val initialType = if (transaction.type.equals("income", ignoreCase = true)) "income" else "expense"
+    val initialCategories = if (initialType == "income") incomeCategories else expenseCategories
+    val isKnownInitialCat = transaction.category in initialCategories && transaction.category != "Other"
+
+    var title by remember(transaction.id) { mutableStateOf(transaction.title) }
+    var amountText by remember(transaction.id) {
+        mutableStateOf(kotlin.math.round(transaction.amount * 100.0).toLong().coerceAtLeast(0L).toString())
+    }
+    var selectedType by remember(transaction.id) { mutableStateOf(initialType) }
+    var selectedCategory by remember(transaction.id) {
+        mutableStateOf(if (isKnownInitialCat) transaction.category else "Other")
+    }
+    var customCategory by remember(transaction.id) {
+        mutableStateOf(if (isKnownInitialCat || transaction.category == "Other") "" else transaction.category)
+    }
+    var dateText by remember(transaction.id) { mutableStateOf(transaction.date) }
+    var localError by remember(transaction.id) { mutableStateOf<String?>(null) }
+
+    val categories = if (selectedType == "income") incomeCategories else expenseCategories
+
+    Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "Edit Transaction",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DeepNavy)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    listOf("expense" to "Expense", "income" to "Income").forEach { (typeVal, label) ->
+                        val isSelected = selectedType == typeVal
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) (if (typeVal == "income") AccentGreen else DangerRed) else Color.Transparent)
+                                .clickable(enabled = !isSaving) {
+                                    if (selectedType != typeVal) {
+                                        selectedType = typeVal
+                                        val nextCategories = if (typeVal == "income") incomeCategories else expenseCategories
+                                        if (selectedCategory !in nextCategories) {
+                                            selectedCategory = nextCategories.first()
+                                            customCategory = ""
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isSelected) Color.White else TextSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it.replace("\n", "").replace("\r", "") },
+                    label = { Text("Title") },
+                    enabled = !isSaving,
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                CentAmountTextField(
+                    digits = amountText,
+                    onDigitsChange = { amountText = it },
+                    labelText = "Amount (${CurrencyManager.code})"
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                DatePickerField(
+                    value = dateText,
+                    label = "Date",
+                    onDateSelected = { dateText = it },
+                    enabled = !isSaving,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Text("Category (Scroll down for more)", color = TextSecondary, fontSize = 13.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+
+                CategoryGridSelector(
+                    categories = categories,
+                    selectedCategory = selectedCategory,
+                    accentColor = AccentTeal,
+                    onSelect = {
+                        selectedCategory = it
+                        if (it != "Other") {
+                            customCategory = ""
+                        }
+                    }
+                )
+
+                if (selectedCategory == "Other") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customCategory,
+                        onValueChange = { customCategory = it.replace("\n", "").replace("\r", "") },
+                        label = { Text("Custom Category (optional)") },
+                        enabled = !isSaving,
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                }
+
+                val shownError = localError ?: errorMessage
+                if (!shownError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(shownError, color = DangerRed, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss, enabled = !isSaving) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val cleanTitle = title.trim()
+                            val amt = (amountText.toLongOrNull() ?: 0L) / 100.0
+                            val cleanDate = dateText.trim()
+                            val validDate = try {
+                                val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                sdf.isLenient = false
+                                sdf.parse(cleanDate) != null && cleanDate.length == 10
+                            } catch (_: Exception) {
+                                false
+                            }
+                            when {
+                                cleanTitle.isBlank() -> localError = "Please enter a transaction title."
+                                amt <= 0.0 -> localError = "Amount must be greater than 0."
+                                !validDate -> localError = "Please enter a valid date (YYYY-MM-DD)."
+                                else -> {
+                                    localError = null
+                                    val finalCategory = if (selectedCategory == "Other") {
+                                        customCategory.trim().ifBlank { "Other" }
+                                    } else {
+                                        selectedCategory
+                                    }
+                                    onConfirm(cleanTitle, amt, selectedType, finalCategory, cleanDate)
+                                }
+                            }
+                        },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -1300,19 +1680,14 @@ fun AddEditSavingsDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                OutlinedTextField(
+                DatePickerField(
                     value = dateText,
-                    onValueChange = {
-                        dateText = it.replace("\n", "").replace("\r", "").trim()
+                    label = "Date",
+                    onDateSelected = {
+                        dateText = it
                         errorText = null
                     },
-                    label = { Text("Date (YYYY-MM-DD)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary
-                    )
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 if (!errorText.isNullOrBlank()) {
@@ -1417,6 +1792,275 @@ fun SavingsGoalDialog(
                         colors = ButtonDefaults.buttonColors(containerColor = AccentGold)
                     ) {
                         Text("Save Goal", color = DeepNavy, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AddEditRecurringDialog(
+    existing: RecurringTransaction? = null,
+    isSaving: Boolean = false,
+    errorMessage: String? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        title: String,
+        amount: Double,
+        type: String,
+        category: String,
+        frequency: String,
+        startDate: String,
+        endDate: String?,
+        isActive: Boolean
+    ) -> Unit
+) {
+    val expenseCategories = listOf(
+        "Food & Dining", "Housing", "Bills & Utilities", "Transportation",
+        "Education", "Healthcare", "Entertainment", "Shopping", "Other"
+    )
+    val incomeCategories = listOf(
+        "Salary", "Allowance", "Scholarship", "Freelance", "Investment", "Bonus", "Other"
+    )
+
+    val initType = if (existing?.type?.equals("income", ignoreCase = true) == true) "income" else "expense"
+    val initCats = if (initType == "income") incomeCategories else expenseCategories
+    val knownInitCat = existing != null && existing.category in initCats && existing.category != "Other"
+
+    var title by remember(existing?.id) { mutableStateOf(existing?.title ?: "") }
+    var amountDigits by remember(existing?.id) {
+        mutableStateOf(
+            if (existing != null) kotlin.math.round(existing.amount * 100.0).toLong().coerceAtLeast(0L).toString()
+            else ""
+        )
+    }
+    var selectedType by remember(existing?.id) { mutableStateOf(initType) }
+    var selectedCategory by remember(existing?.id) {
+        mutableStateOf(
+            when {
+                existing == null -> "Bills & Utilities"
+                knownInitCat -> existing.category
+                else -> "Other"
+            }
+        )
+    }
+    var customCategory by remember(existing?.id) {
+        mutableStateOf(if (existing != null && !knownInitCat && existing.category != "Other") existing.category else "")
+    }
+    var hasManualOverride by remember(existing?.id) { mutableStateOf(existing != null) }
+    var frequency by remember(existing?.id) { mutableStateOf(existing?.frequency ?: "monthly") }
+    var startDate by remember(existing?.id) { mutableStateOf(existing?.startDate ?: RecurringUtils.todayDate()) }
+    var endDate by remember(existing?.id) { mutableStateOf(existing?.endDate ?: "") }
+    var isActive by remember(existing?.id) { mutableStateOf(existing?.isActive ?: true) }
+    var localError by remember(existing?.id) { mutableStateOf<String?>(null) }
+
+    val categories = if (selectedType == "income") incomeCategories else expenseCategories
+
+    Dialog(onDismissRequest = { if (!isSaving) onDismiss() }) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = if (existing == null) "Add Recurring Schedule" else "Edit Recurring Schedule",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DeepNavy)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    listOf("expense" to "Expense", "income" to "Income").forEach { (typeVal, label) ->
+                        val isSelected = selectedType == typeVal
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) (if (typeVal == "income") AccentGreen else DangerRed) else Color.Transparent)
+                                .clickable(enabled = !isSaving) {
+                                    if (selectedType != typeVal) {
+                                        selectedType = typeVal
+                                        val nextCats = if (typeVal == "income") incomeCategories else expenseCategories
+                                        if (selectedCategory !in nextCats) {
+                                            selectedCategory = nextCats.first()
+                                            customCategory = ""
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = if (isSelected) Color.White else TextSecondary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { newTitle ->
+                        val clean = newTitle.replace("\n", "").replace("\r", "")
+                        title = clean
+                        if (!hasManualOverride) {
+                            val sug = CategorySuggestionUtils.suggestCategory(clean, selectedType)
+                            if (sug != null && sug in categories) selectedCategory = sug
+                        }
+                    },
+                    label = { Text("Title (e.g. Monthly Rent, Unifi, Salary)") },
+                    enabled = !isSaving,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary)
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                CentAmountTextField(
+                    digits = amountDigits,
+                    onDigitsChange = { amountDigits = it },
+                    labelText = "Amount (${CurrencyManager.code})"
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("Frequency", color = TextSecondary, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("daily" to "Daily", "weekly" to "Weekly", "monthly" to "Monthly", "yearly" to "Yearly").forEach { (freqKey, label) ->
+                        val selected = frequency == freqKey
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) AccentTeal.copy(alpha = 0.22f) else DeepNavy)
+                                .border(1.dp, if (selected) AccentTeal else CardBorder, RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isSaving) { frequency = freqKey }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, color = if (selected) AccentTeal else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DatePickerField(
+                        value = startDate,
+                        label = "Start Date",
+                        onDateSelected = { startDate = it },
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f)
+                    )
+                    DatePickerField(
+                        value = endDate,
+                        label = "End (Optional)",
+                        placeholderText = "None",
+                        onDateSelected = { endDate = it },
+                        enabled = !isSaving,
+                        allowClear = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text("Category", color = TextSecondary, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                CategoryGridSelector(
+                    categories = categories,
+                    selectedCategory = selectedCategory,
+                    accentColor = AccentTeal,
+                    onSelect = {
+                        selectedCategory = it
+                        hasManualOverride = true
+                        if (it != "Other") customCategory = ""
+                    }
+                )
+
+                if (selectedCategory == "Other") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customCategory,
+                        onValueChange = { customCategory = it.replace("\n", "").replace("\r", "") },
+                        label = { Text("Custom Category (optional)") },
+                        enabled = !isSaving,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Schedule Active", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Switch(checked = isActive, onCheckedChange = { if (!isSaving) isActive = it })
+                }
+
+                val shownError = localError ?: errorMessage
+                if (!shownError.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(shownError, color = DangerRed, fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onDismiss, enabled = !isSaving) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val cleanTitle = title.trim()
+                            val amt = (amountDigits.toLongOrNull() ?: 0L) / 100.0
+                            val cleanStart = startDate.trim()
+                            val cleanEnd = endDate.trim().takeIf { it.isNotBlank() }
+                            when {
+                                cleanTitle.isBlank() -> localError = "Please enter a title."
+                                amt <= 0.0 -> localError = "Amount must be greater than 0."
+                                !RecurringUtils.isValidDate(cleanStart) -> localError = "Start date must be YYYY-MM-DD."
+                                cleanEnd != null && !RecurringUtils.isValidDate(cleanEnd) -> localError = "End date must be YYYY-MM-DD."
+                                cleanEnd != null && cleanEnd < cleanStart -> localError = "End date cannot be before start date."
+                                else -> {
+                                    localError = null
+                                    val finalCat = if (selectedCategory == "Other") {
+                                        customCategory.trim().ifBlank { "Other" }
+                                    } else {
+                                        selectedCategory
+                                    }
+                                    onConfirm(cleanTitle, amt, selectedType, finalCat, frequency, cleanStart, cleanEnd, isActive)
+                                }
+                            }
+                        },
+                        enabled = !isSaving,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentTeal)
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text("Save", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }

@@ -190,7 +190,6 @@ class FirebaseDataService:
             "uid": f"usr_{int(len(self.local_db['users']) + 1)}",
             "email": email,
             "name": name,
-            "password": password,
             "total_income": 0.0,
             "created_at": "2026-09-30"
         }

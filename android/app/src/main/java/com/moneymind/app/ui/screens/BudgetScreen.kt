@@ -9,9 +9,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -25,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moneymind.app.data.model.BudgetItem
+import com.moneymind.app.data.model.RecurringTransaction
 import com.moneymind.app.data.model.SavingsRecord
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
@@ -45,10 +49,16 @@ fun BudgetScreen(
     onAddSavingsClick: () -> Unit = {},
     onEditSavingsClick: (SavingsRecord) -> Unit = {},
     onDeleteSavings: (String) -> Unit = {},
-    onSetSavingsGoalClick: () -> Unit = {}
+    onSetSavingsGoalClick: () -> Unit = {},
+    recurringTransactions: List<RecurringTransaction> = emptyList(),
+    onAddRecurringClick: () -> Unit = {},
+    onEditRecurringClick: (RecurringTransaction) -> Unit = {},
+    onToggleRecurringActive: (RecurringTransaction) -> Unit = {},
+    onDeleteRecurring: (String) -> Unit = {}
 ) {
     var budgetPendingDelete by remember { mutableStateOf<BudgetItem?>(null) }
     var savingsPendingDelete by remember { mutableStateOf<SavingsRecord?>(null) }
+    var recurringPendingDelete by remember { mutableStateOf<RecurringTransaction?>(null) }
 
     LazyColumn(
         modifier = Modifier
@@ -65,36 +75,51 @@ fun BudgetScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (selectedSection == 0) "Budget Manager" else "Savings Manager",
+                        text = when (selectedSection) {
+                            0 -> "Budget Manager"
+                            1 -> "Savings Manager"
+                            else -> "Recurring Manager"
+                        },
                         fontSize = 24.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = TextPrimary
                     )
                     Text(
-                        text = if (selectedSection == 0) "Set and track spending boundaries"
-                        else "Track intentional savings & monthly goals",
+                        text = when (selectedSection) {
+                            0 -> "Set and track spending boundaries"
+                            1 -> "Track intentional savings & monthly goals"
+                            else -> "Automate repeating bills, rent & income"
+                        },
                         fontSize = 13.sp,
                         color = TextSecondary
                     )
                 }
 
                 Button(
-                    onClick = if (selectedSection == 0) onAddBudgetClick else onAddSavingsClick,
+                    onClick = when (selectedSection) {
+                        0 -> onAddBudgetClick
+                        1 -> onAddSavingsClick
+                        else -> onAddRecurringClick
+                    },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (selectedSection == 0) AccentPurple else AccentGold
+                        containerColor = when (selectedSection) {
+                            0 -> AccentPurple
+                            1 -> AccentGold
+                            else -> AccentTeal
+                        }
                     ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(
                         Icons.Default.Add,
                         contentDescription = null,
-                        tint = if (selectedSection == 0) Color.White else DeepNavy,
+                        tint = if (selectedSection == 1) DeepNavy else Color.White,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Add",
-                        color = if (selectedSection == 0) Color.White else DeepNavy,
+                        color = if (selectedSection == 1) DeepNavy else Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -102,7 +127,6 @@ fun BudgetScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Budgets | Savings Segmented Toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,24 +136,26 @@ fun BudgetScreen(
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                listOf(0 to "Budgets", 1 to "Savings").forEach { (idx, label) ->
+                listOf(0 to "Budgets", 1 to "Savings", 2 to "Recurring").forEach { (idx, label) ->
                     val isSelected = selectedSection == idx
+                    val activeBg = when (idx) {
+                        0 -> AccentPurple
+                        1 -> AccentGold
+                        else -> AccentTeal
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) (if (idx == 0) AccentPurple else AccentGold)
-                                else Color.Transparent
-                            )
+                            .background(if (isSelected) activeBg else Color.Transparent)
                             .clickable { onSectionChange(idx) }
                             .padding(vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
-                            color = if (isSelected) (if (idx == 0) Color.White else DeepNavy) else TextSecondary,
-                            fontSize = 13.sp,
+                            color = if (isSelected) (if (idx == 1) DeepNavy else Color.White) else TextSecondary,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -224,7 +250,7 @@ fun BudgetScreen(
                     }
                 }
             }
-        } else {
+        } else if (selectedSection == 1) {
             // ── Savings Dashboard ──────────────────────────────────────
             item {
                 Row(
@@ -334,7 +360,7 @@ fun BudgetScreen(
                                 color = if (goalProgressPct >= 100.0) AccentGreen else AccentGold,
                                 trackColor = ChipBackground
                             )
-                        } else {
+                        } else if (selectedSection == 1) {
                             Text(
                                 text = "No monthly goal set yet. Tap 'Set Goal' to track your monthly progress.",
                                 fontSize = 12.sp,
@@ -371,7 +397,7 @@ fun BudgetScreen(
                         }
                     }
                 }
-            } else {
+            } else if (selectedSection == 1) {
                 items(savingsRecords) { rec ->
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -436,7 +462,142 @@ fun BudgetScreen(
                     }
                 }
             }
+        } else {
+            if (recurringTransactions.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CardDark)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                            .padding(22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No recurring schedules yet.\nTap '+ Add' to automate monthly rent, bills, salary, or allowance.",
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            } else {
+                items(recurringTransactions, key = { it.id }) { rec ->
+                    val isExpense = rec.type.equals("expense", ignoreCase = true)
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (rec.isActive) AccentTeal.copy(alpha = 0.4f) else CardBorder,
+                                RoundedCornerShape(18.dp)
+                            )
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(
+                                        Icons.Default.Autorenew,
+                                        contentDescription = null,
+                                        tint = if (rec.isActive) AccentTeal else TextMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = rec.title,
+                                            color = TextPrimary,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${rec.category} • ${rec.frequency.replaceFirstChar { it.uppercase() }}",
+                                            color = TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = CurrencyManager.formatSigned(rec.amount, isExpense = isExpense),
+                                    color = if (isExpense) DangerRed else AccentGreen,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (rec.isActive) "Next due: ${rec.nextDueDate}" else "Paused (next: ${rec.nextDueDate})",
+                                    color = if (rec.isActive) GoldLight else TextMuted,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { onToggleRecurringActive(rec) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(
+                                            imageVector = if (rec.isActive) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (rec.isActive) "Pause" else "Resume",
+                                            tint = if (rec.isActive) AccentAmber else AccentGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { onEditRecurringClick(rec) }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.Edit, contentDescription = "Edit", tint = AccentTeal, modifier = Modifier.size(17.dp))
+                                    }
+                                    IconButton(onClick = { recurringPendingDelete = rec }, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = DangerRed, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+            }
         }
+    }
+
+    recurringPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { recurringPendingDelete = null },
+            containerColor = CardDark,
+            title = { Text("Delete Recurring Schedule", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Stop and remove '${target.title}' (${target.frequency})? Previously generated transactions will remain.",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = target.id
+                        recurringPendingDelete = null
+                        onDeleteRecurring(id)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DangerRed)
+                ) {
+                    Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { recurringPendingDelete = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
     }
 
     budgetPendingDelete?.let { target ->

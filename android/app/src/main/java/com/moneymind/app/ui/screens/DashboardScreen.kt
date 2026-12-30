@@ -4,9 +4,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +32,7 @@ import com.moneymind.app.notifications.NotificationHelper
 import com.moneymind.app.ui.components.ProfileAvatar
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
+import com.moneymind.app.utils.TransactionFilterUtils
 import java.util.Locale
 
 @Composable
@@ -47,16 +50,42 @@ fun DashboardScreen(
     onNavigateToSavings: () -> Unit = {},
     onAlertsClick: () -> Unit = {},
     onCurrencyClick: () -> Unit = {},
+    selectedMonth: String = TransactionFilterUtils.currentMonthPrefix(),
+    onMonthChange: (String) -> Unit = {},
+    onEditTransaction: (TransactionItem) -> Unit = {},
     onDeleteTransaction: (String) -> Unit,
     onLogoutClick: () -> Unit,
     onProfileClick: () -> Unit
 ) {
-    val totalBalance = summary?.totalBalance ?: 0.0
-    val totalIncome = summary?.totalIncome ?: 0.0
-    val totalExpenses = summary?.totalExpenses ?: 0.0
-    val recentTxs = summary?.recentTransactions ?: emptyList()
+    val allTxs = summary?.recentTransactions ?: emptyList()
+    val monthTotals = remember(allTxs, selectedMonth) {
+        TransactionFilterUtils.computeMonthTotals(allTxs, selectedMonth)
+    }
+    val totalBalance = if (summary != null) monthTotals.allTimeBalance else 0.0
+    val totalIncome = if (summary != null) monthTotals.monthIncome else 0.0
+    val totalExpenses = if (summary != null) monthTotals.monthExpenses else 0.0
     val health = summary?.healthScore ?: FinancialHealth()
     var hideBalance by remember { mutableStateOf(false) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var typeFilter by remember { mutableStateOf("all") }
+    var categoryFilter by remember { mutableStateOf("All") }
+    var restrictToMonth by remember { mutableStateOf(true) }
+
+    val availableCategories = remember(allTxs) {
+        listOf("All") + allTxs.map { it.category }.filter { it.isNotBlank() }.distinct().sorted()
+    }
+    val filteredTxs = remember(allTxs, searchQuery, typeFilter, categoryFilter, selectedMonth, restrictToMonth) {
+        TransactionFilterUtils.filterTransactions(
+            transactions = allTxs,
+            query = searchQuery,
+            typeFilter = typeFilter,
+            categoryFilter = categoryFilter,
+            monthPrefix = selectedMonth,
+            restrictToMonth = restrictToMonth
+        )
+    }
+    val hasActiveFilters = searchQuery.isNotBlank() || typeFilter != "all" || categoryFilter != "All" || !restrictToMonth
 
     val initials = user.name
         .trim()
@@ -429,7 +458,39 @@ fun DashboardScreen(
                     fontWeight = FontWeight.ExtraBold,
                     color = TextPrimary
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Month Switcher (< December 2026 >)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CardDark)
+                        .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { onMonthChange(TransactionFilterUtils.shiftMonth(selectedMonth, -1)) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = AccentTeal)
+                    }
+                    Text(
+                        text = TransactionFilterUtils.formatMonthLabel(selectedMonth),
+                        color = GoldLight,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(
+                        onClick = { onMonthChange(TransactionFilterUtils.shiftMonth(selectedMonth, 1)) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = AccentTeal)
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
 
                 // Cashflow Summary Card
                 Card(
@@ -590,7 +651,7 @@ fun DashboardScreen(
             }
         }
 
-        // 4. Recent Transactions List
+        // 4. Recent Transactions List + Search & Filter
         item {
             Row(
                 modifier = Modifier
@@ -600,7 +661,7 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Recent Transactions",
+                    text = "Transactions (${filteredTxs.size})",
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
@@ -626,28 +687,152 @@ fun DashboardScreen(
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it.replace("\n", "") },
+                placeholder = { Text("Search by title...", fontSize = 13.sp, color = TextMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = AccentTeal, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search", tint = TextMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = AccentTeal,
+                    unfocusedBorderColor = CardBorder
+                )
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("all" to "All Types", "expense" to "Expense", "income" to "Income").forEach { (valKey, label) ->
+                    val selected = typeFilter == valKey
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) AccentTeal.copy(alpha = 0.22f) else CardDark)
+                            .border(1.dp, if (selected) AccentTeal else CardBorder, RoundedCornerShape(10.dp))
+                            .clickable { typeFilter = valKey }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(label, color = if (selected) AccentTeal else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (restrictToMonth) GoldLight.copy(alpha = 0.16f) else CardDark)
+                        .border(1.dp, if (restrictToMonth) GoldLight else CardBorder, RoundedCornerShape(10.dp))
+                        .clickable { restrictToMonth = !restrictToMonth }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = if (restrictToMonth) "Selected Month" else "All Months",
+                        color = if (restrictToMonth) GoldLight else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                availableCategories.forEach { cat ->
+                    if (cat != "All" || categoryFilter != "All") {
+                        val selected = categoryFilter == cat
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) AccentPurple.copy(alpha = 0.22f) else CardDark)
+                                .border(1.dp, if (selected) AccentPurple else CardBorder, RoundedCornerShape(10.dp))
+                                .clickable { categoryFilter = if (selected) "All" else cat }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (cat == "All") "All Categories" else cat,
+                                color = if (selected) AccentPurple else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
+                if (hasActiveFilters) {
+                    Text(
+                        text = "Clear Filters",
+                        color = DangerRed,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clickable {
+                                searchQuery = ""
+                                typeFilter = "all"
+                                categoryFilter = "All"
+                                restrictToMonth = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
         }
 
-        if (recentTxs.isEmpty()) {
+        if (filteredTxs.isEmpty()) {
             item {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 20.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        "No transactions yet. Tap 'Manage Transaction' to add one!",
+                        text = if (allTxs.isEmpty()) {
+                            "No transactions yet. Tap '+ Add' to record one!"
+                        } else {
+                            "No transactions match the selected month or filters."
+                        },
                         color = TextMuted,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
+                    if (hasActiveFilters) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TextButton(onClick = {
+                            searchQuery = ""
+                            typeFilter = "all"
+                            categoryFilter = "All"
+                            restrictToMonth = false
+                        }) {
+                            Text("Show All Months & Clear Filters", color = AccentTeal, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         } else {
-            items(recentTxs) { tx ->
+            items(filteredTxs, key = { it.id }) { tx ->
                 Box(modifier = Modifier.padding(horizontal = 20.dp)) {
-                    TransactionRow(tx = tx, onDelete = { onDeleteTransaction(tx.id) })
+                    TransactionRow(
+                        tx = tx,
+                        onEdit = { onEditTransaction(tx) },
+                        onDelete = { onDeleteTransaction(tx.id) }
+                    )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -725,6 +910,7 @@ private fun MaybankStyleQuickAction(
 @Composable
 fun TransactionRow(
     tx: TransactionItem,
+    onEdit: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val isExpense = tx.type.lowercase() == "expense"
@@ -755,9 +941,46 @@ fun TransactionRow(
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
-            Column {
-                Text(tx.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = TextPrimary)
-                Text("${tx.category} • ${tx.date}", fontSize = 11.sp, color = TextSecondary)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = tx.title,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${tx.category} • ${tx.date}",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (tx.isRecurring) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AccentPurple.copy(alpha = 0.22f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Recurring",
+                                color = AccentPurple,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -768,7 +991,11 @@ fun TransactionRow(
                 fontSize = 14.sp,
                 color = if (isExpense) DangerRed else AccentGreen
             )
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            IconButton(onClick = onEdit, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Default.Edit, contentDescription = "Edit", tint = AccentTeal, modifier = Modifier.size(15.dp))
+            }
+            Spacer(modifier = Modifier.width(2.dp))
             IconButton(onClick = onDelete, modifier = Modifier.size(24.dp)) {
                 Icon(Icons.Default.Close, contentDescription = "Delete", tint = TextMuted, modifier = Modifier.size(16.dp))
             }

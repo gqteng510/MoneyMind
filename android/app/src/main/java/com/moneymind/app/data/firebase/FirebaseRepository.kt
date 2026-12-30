@@ -5,7 +5,10 @@ import com.google.firebase.auth.FirebaseAuth
 import com.moneymind.app.data.model.*
 import com.moneymind.app.utils.CurrencyManager
 import com.moneymind.app.utils.EmailValidationUtils
+import com.moneymind.app.utils.RecurringUtils
 import com.moneymind.app.utils.ValidImportedTransaction
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.max
@@ -17,6 +20,7 @@ class EmailNotVerifiedException(
 
 object FirebaseRepository {
     private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private val recurringMutex = Mutex()
 
     fun logout() {
         FirebaseRestClient.clearSession()
@@ -57,12 +61,11 @@ object FirebaseRepository {
                 // If Email/Password provider is toggled off in Console, continue with Firestore persistence
             }
 
-            // Save new user profile into Firestore collection 'users'
+            // Save new user profile into Firestore collection 'users' (never store plaintext password)
             val userMap = hashMapOf<String, Any?>(
                 "uid" to uid,
                 "name" to cleanName,
                 "email" to cleanEmail,
-                "password" to pass,
                 "total_income" to 0.0,
                 "total_balance" to 0.0,
                 "created_at" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -127,7 +130,6 @@ object FirebaseRepository {
                         "uid" to authSession.uid,
                         "name" to defaultName,
                         "email" to cleanEmail,
-                        "password" to pass,
                         "total_income" to 0.0,
                         "total_balance" to 0.0,
                         "created_at" to SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -180,12 +182,56 @@ object FirebaseRepository {
             val name = FirebaseRestClient.getString(fields, "name") ?: cleanEmail.substringBefore("@")
             val uid = authSession.uid
             val income = FirebaseRestClient.getDouble(fields, "total_income") ?: 0.0
+
+            // Safe migration cleanup: remove any legacy plaintext password field from existing Firestore user doc
+            if (fields.has("password")) {
+                try {
+                    val cleanedProfile = hashMapOf<String, Any?>(
+                        "uid" to uid,
+                        "name" to name,
+                        "email" to cleanEmail,
+                        "total_income" to income,
+                        "total_balance" to (FirebaseRestClient.getDouble(fields, "total_balance") ?: 0.0),
+                        "created_at" to (FirebaseRestClient.getString(fields, "created_at")
+                            ?: SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()))
+                    )
+                    FirebaseRestClient.getString(fields, "currency_code")?.let { cleanedProfile["currency_code"] = it }
+                    FirebaseRestClient.getString(fields, "profile_picture")?.let { cleanedProfile["profile_picture"] = it }
+                    FirebaseRestClient.getDouble(fields, "monthly_savings_goal")?.let { cleanedProfile["monthly_savings_goal"] = it }
+                    FirebaseRestClient.setDocument("users", cleanEmail, cleanedProfile)
+                } catch (_: Exception) {
+                    // Best-effort cleanup; do not block login if migration write fails
+                }
+            }
+
             Result.success(User(uid = uid, name = name, email = cleanEmail, totalIncome = income))
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
+    suspend fun sendPasswordResetEmail(email: String): Result<String> {
+        val validation = EmailValidationUtils.validate(email)
+        if (!validation.isValid) {
+            return Result.failure(
+                Exception(validation.errorMessage ?: "Please enter a valid email address.")
+            )
+        }
+        val genericMessage =
+            "If an account exists for this email address, a password reset link will be sent. Please check your inbox."
+        return try {
+            FirebaseRestClient.sendPasswordResetEmail(validation.normalizedEmail)
+            Result.success(genericMessage)
+        } catch (e: FirebaseRestClient.AuthException) {
+            if (e.code == "EMAIL_NOT_FOUND") {
+                Result.success(genericMessage)
+            } else {
+                Result.failure(Exception(e.message ?: "Failed to send password reset email."))
+            }
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Network error while sending reset email. Please try again."))
+        }
+    }
     suspend fun resendVerificationEmail(): Result<String> {
         return try {
             val updated = FirebaseRestClient.refreshPendingSessionAndCheckVerified()
@@ -239,6 +285,11 @@ object FirebaseRepository {
     suspend fun getDashboardDataResult(user: User): Result<DashboardSummaryResponse> {
         val cleanEmail = user.email.trim().lowercase()
         return try {
+            // 0. Process any due recurring schedules first (idempotent deterministic IDs prevent duplicates)
+            try {
+                processDueRecurringTransactions(cleanEmail)
+            } catch (_: Exception) {}
+
             // 1. Fetch transactions for this user from Firestore
             val txDocs = FirebaseRestClient.queryCollection(
                 "transactions",
@@ -253,7 +304,8 @@ object FirebaseRepository {
                 val type = FirebaseRestClient.getString(f, "type") ?: "expense"
                 val category = FirebaseRestClient.getString(f, "category") ?: "General"
                 val date = FirebaseRestClient.getString(f, "date") ?: ""
-                TransactionItem(id, title, amount, type, category, date)
+                val isRec = FirebaseRestClient.getBoolean(f, "is_recurring") ?: false
+                TransactionItem(id, title, amount, type, category, date, isRec)
             }.sortedByDescending { it.date }
 
             // 2. Fetch budgets for this user from Firestore
@@ -273,16 +325,11 @@ object FirebaseRepository {
             }
 
             val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+            val monthlySpentByCategory = computeMonthlySpentByCategory(transactions, currentMonthPrefix)
 
             // Recalculate spent accurately from current-month expense transactions
             budgets = budgets.map { b ->
-                val actualSpent = transactions
-                    .filter {
-                        it.type.equals("expense", ignoreCase = true) &&
-                            it.category.equals(b.category, ignoreCase = true) &&
-                            it.date.startsWith(currentMonthPrefix)
-                    }
-                    .sumOf { it.amount }
+                val actualSpent = monthlySpentByCategory[b.category.trim().lowercase()] ?: 0.0
                 b.copy(spent = actualSpent)
             }
 
@@ -372,6 +419,12 @@ object FirebaseRepository {
                 anomalies = localAnomalies
             )
 
+            val recurringList = try {
+                getRecurringTransactions(cleanEmail)
+            } catch (_: Exception) {
+                emptyList()
+            }
+
             Result.success(
                 DashboardSummaryResponse(
                     userEmail = cleanEmail,
@@ -389,7 +442,8 @@ object FirebaseRepository {
                     monthlySavingsGoal = monthlySavingsGoal,
                     savingsGoalProgressPct = goalProgressPct,
                     hasSavingsRecords = hasMonthlySavingsRecords,
-                    savingsRecords = savingsRecords
+                    savingsRecords = savingsRecords,
+                    recurringTransactions = recurringList
                 )
             )
         } catch (e: Exception) {
@@ -1073,6 +1127,258 @@ object FirebaseRepository {
         return BatchImportResult(savedCount = savedCount, failedCount = failedCount)
     }
 
+    suspend fun updateTransaction(
+        userEmail: String,
+        txId: String,
+        title: String,
+        amount: Double,
+        type: String,
+        category: String,
+        date: String
+    ): Result<Unit> {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            val cleanTitle = title.trim()
+            val cleanType = type.trim().lowercase()
+            val cleanCategory = category.trim()
+            val cleanDate = date.trim()
+
+            FirebaseRestClient.setDocument(
+                collection = "transactions",
+                docId = txId,
+                fields = mapOf(
+                    "title" to cleanTitle,
+                    "amount" to amount,
+                    "type" to cleanType,
+                    "category" to cleanCategory,
+                    "date" to cleanDate
+                ),
+                updateMaskFields = listOf("title", "amount", "type", "category", "date")
+            )
+
+            // Sync all category budgets' spent values for current month
+            val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+            val txDocs = FirebaseRestClient.queryCollection("transactions", listOf("user_email" to cleanEmail))
+            val parsedTxs = txDocs.mapNotNull { d ->
+                val f = FirebaseRestClient.fieldsOf(d)
+                TransactionItem(
+                    id = FirebaseRestClient.getString(f, "id") ?: FirebaseRestClient.docId(d),
+                    title = FirebaseRestClient.getString(f, "title") ?: "",
+                    amount = FirebaseRestClient.getDouble(f, "amount") ?: 0.0,
+                    type = FirebaseRestClient.getString(f, "type") ?: "",
+                    category = FirebaseRestClient.getString(f, "category") ?: "",
+                    date = FirebaseRestClient.getString(f, "date") ?: ""
+                )
+            }
+            val spentByCategory = computeMonthlySpentByCategory(parsedTxs, currentMonthPrefix)
+            val budgetDocs = FirebaseRestClient.queryCollection("budgets", listOf("user_email" to cleanEmail))
+            for (bDoc in budgetDocs) {
+                val bId = FirebaseRestClient.docId(bDoc)
+                val bCat = FirebaseRestClient.getString(FirebaseRestClient.fieldsOf(bDoc), "category") ?: ""
+                val updatedSpent = spentByCategory[bCat.lowercase()] ?: 0.0
+                FirebaseRestClient.setDocument(
+                    collection = "budgets",
+                    docId = bId,
+                    fields = mapOf("spent" to updatedSpent),
+                    updateMaskFields = listOf("spent")
+                )
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to update transaction."))
+        }
+    }
+
+    internal fun computeMonthlySpentByCategory(
+        transactions: List<TransactionItem>,
+        monthPrefix: String
+    ): Map<String, Double> {
+        val totals = mutableMapOf<String, Double>()
+        for (tx in transactions) {
+            if (tx.type.equals("expense", ignoreCase = true) && tx.date.startsWith(monthPrefix)) {
+                val key = tx.category.trim().lowercase()
+                totals[key] = (totals[key] ?: 0.0) + tx.amount
+            }
+        }
+        return totals
+    }
+
+    suspend fun getRecurringTransactions(userEmail: String): List<RecurringTransaction> {
+        val cleanEmail = userEmail.trim().lowercase()
+        val docs = FirebaseRestClient.queryCollection(
+            "recurring_transactions",
+            listOf("user_email" to cleanEmail)
+        )
+        return docs.mapNotNull { d ->
+            val f = FirebaseRestClient.fieldsOf(d)
+            val id = FirebaseRestClient.getString(f, "id") ?: FirebaseRestClient.docId(d)
+            val title = FirebaseRestClient.getString(f, "title") ?: "Recurring"
+            val amount = FirebaseRestClient.getDouble(f, "amount") ?: 0.0
+            val type = FirebaseRestClient.getString(f, "type") ?: "expense"
+            val category = FirebaseRestClient.getString(f, "category") ?: "Bills & Utilities"
+            val freq = FirebaseRestClient.getString(f, "frequency") ?: "monthly"
+            val start = FirebaseRestClient.getString(f, "start_date") ?: ""
+            val next = FirebaseRestClient.getString(f, "next_due_date") ?: start
+            val end = FirebaseRestClient.getString(f, "end_date")?.takeIf { it.isNotBlank() }
+            val active = FirebaseRestClient.getBoolean(f, "is_active") ?: true
+            val lastGen = FirebaseRestClient.getString(f, "last_generated_date")?.takeIf { it.isNotBlank() }
+            val count = FirebaseRestClient.getDouble(f, "generated_count")?.toInt() ?: 0
+            RecurringTransaction(
+                id = id,
+                userEmail = cleanEmail,
+                title = title,
+                amount = amount,
+                type = type,
+                category = category,
+                frequency = freq,
+                startDate = start,
+                nextDueDate = next,
+                endDate = end,
+                isActive = active,
+                lastGeneratedDate = lastGen,
+                generatedCount = count
+            )
+        }.sortedBy { it.nextDueDate }
+    }
+
+    suspend fun saveOrUpdateRecurringTransaction(
+        existingId: String?,
+        userEmail: String,
+        title: String,
+        amount: Double,
+        type: String,
+        category: String,
+        frequency: String,
+        startDate: String,
+        endDate: String?,
+        isActive: Boolean
+    ): Result<Unit> {
+        val cleanEmail = userEmail.trim().lowercase()
+        return try {
+            val recId = existingId ?: "rtx_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+            val cleanEnd = endDate?.trim()?.takeIf { it.isNotBlank() }
+            val map = hashMapOf<String, Any?>(
+                "id" to recId,
+                "user_email" to cleanEmail,
+                "title" to title.trim(),
+                "amount" to amount,
+                "type" to type.trim().lowercase(),
+                "category" to category.trim(),
+                "frequency" to frequency.trim().lowercase(),
+                "start_date" to startDate.trim(),
+                "next_due_date" to startDate.trim(),
+                "end_date" to (cleanEnd ?: ""),
+                "is_active" to isActive,
+                "last_generated_date" to "",
+                "generated_count" to 0
+            )
+            if (existingId != null) {
+                FirebaseRestClient.setDocument(
+                    collection = "recurring_transactions",
+                    docId = recId,
+                    fields = mapOf(
+                        "title" to title.trim(),
+                        "amount" to amount,
+                        "type" to type.trim().lowercase(),
+                        "category" to category.trim(),
+                        "frequency" to frequency.trim().lowercase(),
+                        "start_date" to startDate.trim(),
+                        "next_due_date" to startDate.trim(),
+                        "end_date" to (cleanEnd ?: ""),
+                        "is_active" to isActive
+                    ),
+                    updateMaskFields = listOf(
+                        "title", "amount", "type", "category", "frequency",
+                        "start_date", "next_due_date", "end_date", "is_active"
+                    )
+                )
+            } else {
+                FirebaseRestClient.setDocument("recurring_transactions", recId, map)
+            }
+            if (isActive) {
+                processDueRecurringTransactions(cleanEmail)
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Failed to save recurring transaction."))
+        }
+    }
+
+    suspend fun toggleRecurringTransactionActive(recId: String, isActive: Boolean): Boolean {
+        return try {
+            FirebaseRestClient.setDocument(
+                collection = "recurring_transactions",
+                docId = recId,
+                fields = mapOf("is_active" to isActive),
+                updateMaskFields = listOf("is_active")
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun deleteRecurringTransaction(recId: String): Boolean {
+        return try {
+            FirebaseRestClient.deleteDocument("recurring_transactions", recId)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun processDueRecurringTransactions(
+        userEmail: String,
+        today: String = RecurringUtils.todayDate()
+    ): Int = recurringMutex.withLock {
+        val cleanEmail = userEmail.trim().lowercase()
+        val schedules = getRecurringTransactions(cleanEmail)
+        var generatedTotal = 0
+
+        for (sched in schedules) {
+            val plan = RecurringUtils.computeDueOccurrences(sched, today)
+            if (plan.occurrences.isEmpty() && plan.shouldStayActive == sched.isActive && plan.nextDueDate == sched.nextDueDate) {
+                continue
+            }
+            var lastGenDate = sched.lastGeneratedDate
+            var count = sched.generatedCount
+            for (occ in plan.occurrences) {
+                val txMap = hashMapOf<String, Any?>(
+                    "id" to occ.generatedTxId,
+                    "user_email" to cleanEmail,
+                    "title" to sched.title,
+                    "amount" to sched.amount,
+                    "type" to sched.type,
+                    "category" to sched.category,
+                    "date" to occ.dueDate,
+                    "is_recurring" to true,
+                    "recurring_id" to sched.id,
+                    "timestamp" to System.currentTimeMillis()
+                )
+                // Atomic create-if-absent (currentDocument.exists=false) prevents duplicates & overwrites
+                val created = FirebaseRestClient.createDocumentIfAbsent("transactions", occ.generatedTxId, txMap)
+                if (created) {
+                    generatedTotal++
+                    count++
+                }
+                lastGenDate = occ.dueDate
+            }
+
+            FirebaseRestClient.setDocument(
+                collection = "recurring_transactions",
+                docId = sched.id,
+                fields = mapOf(
+                    "next_due_date" to plan.nextDueDate,
+                    "is_active" to plan.shouldStayActive,
+                    "last_generated_date" to (lastGenDate ?: ""),
+                    "generated_count" to count
+                ),
+                updateMaskFields = listOf("next_due_date", "is_active", "last_generated_date", "generated_count")
+            )
+        }
+        generatedTotal
+    }
+
     suspend fun deleteTransaction(userEmail: String, txId: String): Boolean {
         return try {
             val doc = FirebaseRestClient.getDocument("transactions", txId)
@@ -1238,14 +1544,6 @@ object FirebaseRepository {
         return try {
             val session = FirebaseRestClient.signIn(cleanEmail, currentPassword)
             FirebaseRestClient.updatePassword(session.idToken, newPassword)
-            try {
-                FirebaseRestClient.setDocument(
-                    collection = "users",
-                    docId = cleanEmail,
-                    fields = mapOf("password" to newPassword),
-                    updateMaskFields = listOf("password")
-                )
-            } catch (_: Exception) {}
             Result.success(Unit)
         } catch (e: FirebaseRestClient.AuthException) {
             val msg = if (e.code == "INVALID_LOGIN_CREDENTIALS" || e.code == "INVALID_PASSWORD") {

@@ -13,6 +13,7 @@ Includes:
 
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
+import anyio
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
@@ -102,7 +103,7 @@ class EmailNotificationRequest(BaseModel):
     pdf_filename: Optional[str] = None
 
 
-def verify_user_access(
+async def verify_user_access(
     email: str = "demo@moneymind.com",
     authorization: Optional[str] = Header(default=None),
 ) -> str:
@@ -110,7 +111,9 @@ def verify_user_access(
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Missing Firebase authorization token")
     token = authorization.split(" ", 1)[1].strip()
-    verified_email, email_verified = firebase_service.verify_id_token_with_status(token)
+    verified_email, email_verified = await anyio.to_thread.run_sync(
+        firebase_service.verify_id_token_with_status, token
+    )
     if not verified_email:
         raise HTTPException(status_code=401, detail="Invalid or expired Firebase authorization token")
     if not email_verified:

@@ -15,7 +15,24 @@ data class TransactionItem(
     val amount: Double = 0.0,
     val type: String = "expense", // "expense" or "income"
     val category: String = "General",
-    val date: String = ""
+    val date: String = "",
+    @SerializedName("is_recurring") val isRecurring: Boolean = false
+)
+
+data class RecurringTransaction(
+    val id: String = "",
+    @SerializedName("user_email") val userEmail: String = "",
+    val title: String = "",
+    val amount: Double = 0.0,
+    val type: String = "expense",
+    val category: String = "",
+    val frequency: String = "monthly", // daily, weekly, monthly, yearly
+    @SerializedName("start_date") val startDate: String = "",
+    @SerializedName("next_due_date") val nextDueDate: String = "",
+    @SerializedName("end_date") val endDate: String? = null,
+    @SerializedName("is_active") val isActive: Boolean = true,
+    @SerializedName("last_generated_date") val lastGeneratedDate: String? = null,
+    @SerializedName("generated_count") val generatedCount: Int = 0
 )
 
 data class BudgetItem(
@@ -99,7 +116,8 @@ data class DashboardSummaryResponse(
     @SerializedName("monthly_savings_goal") val monthlySavingsGoal: Double = 0.0,
     @SerializedName("savings_goal_progress_pct") val savingsGoalProgressPct: Double = 0.0,
     @SerializedName("has_savings_records") val hasSavingsRecords: Boolean = false,
-    @SerializedName("savings_records") val savingsRecords: List<SavingsRecord> = emptyList()
+    @SerializedName("savings_records") val savingsRecords: List<SavingsRecord> = emptyList(),
+    @SerializedName("recurring_transactions") val recurringTransactions: List<RecurringTransaction> = emptyList()
 )
 
 data class ChatMessage(

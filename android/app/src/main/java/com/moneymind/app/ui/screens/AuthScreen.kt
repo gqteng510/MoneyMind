@@ -47,7 +47,8 @@ fun AuthScreen(
     onLoginClick: (email: String, pass: String, (User?, String?, Boolean) -> Unit) -> Unit,
     onRegisterClick: (name: String, email: String, pass: String, (User?, String?) -> Unit) -> Unit,
     onResendVerificationClick: ((Boolean, String) -> Unit) -> Unit = { cb -> cb(false, "Resend unavailable") },
-    onCheckVerifiedClick: ((User?, String?) -> Unit) -> Unit = { cb -> cb(null, "Verification check unavailable") }
+    onCheckVerifiedClick: ((User?, String?) -> Unit) -> Unit = { cb -> cb(null, "Verification check unavailable") },
+    onForgotPasswordClick: (email: String, (Boolean, String) -> Unit) -> Unit = { _, cb -> cb(false, "Reset unavailable") }
 ) {
     var isRegisterMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -62,11 +63,20 @@ fun AuthScreen(
     var pendingVerificationEmail by remember { mutableStateOf<String?>(null) }
     var resendCooldownSeconds by remember { mutableStateOf(0) }
     var isVerificationBusy by remember { mutableStateOf(false) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var resetCooldownSeconds by remember { mutableStateOf(0) }
 
     LaunchedEffect(resendCooldownSeconds) {
         if (resendCooldownSeconds > 0) {
             delay(1000L)
             resendCooldownSeconds -= 1
+        }
+    }
+
+    LaunchedEffect(resetCooldownSeconds) {
+        if (resetCooldownSeconds > 0) {
+            delay(1000L)
+            resetCooldownSeconds -= 1
         }
     }
 
@@ -377,6 +387,26 @@ fun AuthScreen(
                         )
                     }
 
+                    if (!isRegisterMode) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Text(
+                                text = "Forgot Password?",
+                                color = GoldLight,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable {
+                                    errorMessage = null
+                                    successMessage = null
+                                    showForgotPasswordDialog = true
+                                }
+                            )
+                        }
+                    }
+
                     // Success Message Banner (e.g. after registering)
                     if (successMessage != null) {
                         Spacer(modifier = Modifier.height(14.dp))
@@ -560,6 +590,144 @@ fun AuthScreen(
                 color = TextMuted,
                 fontSize = 12.sp
             )
+        }
+    }
+
+    if (showForgotPasswordDialog) {
+        ForgotPasswordDialog(
+            initialEmail = email,
+            cooldownSeconds = resetCooldownSeconds,
+            onDismiss = { showForgotPasswordDialog = false },
+            onSendReset = { resetEmail, onResult ->
+                onForgotPasswordClick(resetEmail) { ok, msg ->
+                    if (ok) {
+                        resetCooldownSeconds = 60
+                    }
+                    onResult(ok, msg)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ForgotPasswordDialog(
+    initialEmail: String,
+    cooldownSeconds: Int,
+    onDismiss: () -> Unit,
+    onSendReset: (String, (Boolean, String) -> Unit) -> Unit
+) {
+    var resetEmail by remember { mutableStateOf(initialEmail) }
+    var isSending by remember { mutableStateOf(false) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var isSuccess by remember { mutableStateOf(false) }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!isSending) onDismiss() }) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = CardDark),
+            modifier = Modifier.border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Text(
+                    text = "Reset Password",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Enter your registered email address and we will send you a password reset link.",
+                    fontSize = 12.sp,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+
+                OutlinedTextField(
+                    value = resetEmail,
+                    onValueChange = { resetEmail = it.replace("\n", "").replace("\r", "").trim() },
+                    label = { Text("Email Address") },
+                    supportingText = {
+                        Text(
+                            "Format: name@domain (e.g. @gmail.com, @yahoo.com.my, @edu.my)",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null, tint = AccentTeal) },
+                    singleLine = true,
+                    enabled = !isSending,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary
+                    )
+                )
+
+                if (feedbackMessage != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = feedbackMessage!!,
+                        color = if (isSuccess) Color(0xFF6EE7B7) else DangerRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !isSending
+                    ) {
+                        Text(if (isSuccess) "Back to Login" else "Cancel", color = TextMuted)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val check = EmailValidationUtils.validate(resetEmail)
+                            if (!check.isValid) {
+                                isSuccess = false
+                                feedbackMessage = check.errorMessage
+                            } else {
+                                isSending = true
+                                feedbackMessage = null
+                                onSendReset(check.normalizedEmail) { ok, msg ->
+                                    isSending = false
+                                    isSuccess = ok
+                                    feedbackMessage = msg
+                                }
+                            }
+                        },
+                        enabled = !isSending && cooldownSeconds == 0,
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGold),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        if (isSending) {
+                            CircularProgressIndicator(color = DeepNavy, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = if (cooldownSeconds > 0) "Send Reset Link (${cooldownSeconds}s)" else "Send Reset Link",
+                            color = DeepNavy,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
         }
     }
 }

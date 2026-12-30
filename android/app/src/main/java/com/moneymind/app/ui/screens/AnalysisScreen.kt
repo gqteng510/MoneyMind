@@ -8,6 +8,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -24,6 +27,7 @@ import com.moneymind.app.data.model.DashboardSummaryResponse
 import com.moneymind.app.data.model.TransactionItem
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
+import com.moneymind.app.utils.TransactionFilterUtils
 import kotlin.math.max
 
 data class CategoryExpenditureItem(
@@ -67,17 +71,21 @@ private val ChartPalette = listOf(
 )
 
 @Composable
-fun AnalysisScreen(summary: DashboardSummaryResponse?) {
+fun AnalysisScreen(
+    summary: DashboardSummaryResponse?,
+    selectedMonth: String = TransactionFilterUtils.currentMonthPrefix(),
+    onMonthChange: (String) -> Unit = {}
+) {
     val txs = summary?.recentTransactions ?: emptyList()
-    val currentMonthPrefix = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date())
-    val currentMonthTxs = txs.filter { it.date.startsWith(currentMonthPrefix) }
-    val totalIncome = summary?.totalIncome ?: 0.0
-    val totalExpenses = summary?.totalExpenses ?: 0.0
-    val netBalance = summary?.totalBalance ?: (totalIncome - totalExpenses)
+    val currentMonthTxs = txs.filter { it.date.startsWith(selectedMonth) }
+    val monthTotals = TransactionFilterUtils.computeMonthTotals(txs, selectedMonth)
+    val totalIncome = if (summary != null) monthTotals.monthIncome else 0.0
+    val totalExpenses = if (summary != null) monthTotals.monthExpenses else 0.0
+    val netBalance = if (summary != null) monthTotals.allTimeBalance else 0.0
     val orderedCategories = computeOrderedCategorySpending(currentMonthTxs, totalExpenses)
 
-    val incomeCount = txs.count { it.type.equals("income", ignoreCase = true) }
-    val expenseCount = txs.count { it.type.equals("expense", ignoreCase = true) }
+    val incomeCount = currentMonthTxs.count { it.type.equals("income", ignoreCase = true) }
+    val expenseCount = currentMonthTxs.count { it.type.equals("expense", ignoreCase = true) }
     val actualMonthlySavings = summary?.actualMonthlySavings ?: 0.0
     val totalAccumulatedSavings = summary?.totalAccumulatedSavings ?: 0.0
     val monthlySavingsGoal = summary?.monthlySavingsGoal ?: 0.0
@@ -111,6 +119,37 @@ fun AnalysisScreen(summary: DashboardSummaryResponse?) {
                 fontSize = 13.sp,
                 color = TextSecondary
             )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(CardDark)
+                    .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = { onMonthChange(TransactionFilterUtils.shiftMonth(selectedMonth, -1)) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month", tint = AccentTeal)
+                }
+                Text(
+                    text = TransactionFilterUtils.formatMonthLabel(selectedMonth),
+                    color = GoldLight,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = { onMonthChange(TransactionFilterUtils.shiftMonth(selectedMonth, 1)) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Month", tint = AccentTeal)
+                }
+            }
             Spacer(modifier = Modifier.height(18.dp))
         }
 

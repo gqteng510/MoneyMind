@@ -146,6 +146,16 @@ object FirebaseRestClient {
         )
     }
 
+    suspend fun sendPasswordResetEmail(email: String) = withContext(Dispatchers.IO) {
+        postAuth(
+            "accounts:sendOobCode",
+            mapOf(
+                "requestType" to "PASSWORD_RESET",
+                "email" to email
+            )
+        )
+    }
+
     suspend fun lookupEmailVerified(idToken: String): Boolean = withContext(Dispatchers.IO) {
         val obj = postAuth("accounts:lookup", mapOf("idToken" to idToken))
         val users = obj.getAsJsonArray("users")
@@ -156,21 +166,54 @@ object FirebaseRestClient {
         }
     }
 
+    private data class RefreshedTokenResult(
+        val idToken: String,
+        val refreshToken: String,
+        val userId: String
+    )
+
     suspend fun refreshPendingSessionAndCheckVerified(): AuthSession = withContext(Dispatchers.IO) {
         val pending = pendingVerificationSession
             ?: throw AuthException("NO_PENDING_SESSION", "Please sign in again to check your verification status.")
-        val refreshedToken = if (pending.refreshToken.isNotBlank()) {
+        val refreshed = if (pending.refreshToken.isNotBlank()) {
             refreshIdToken(pending.refreshToken)
         } else {
-            pending.idToken
+            RefreshedTokenResult(pending.idToken, pending.refreshToken, pending.uid)
         }
-        val verified = lookupEmailVerified(refreshedToken)
-        val updated = pending.copy(idToken = refreshedToken, emailVerified = verified)
+        val verified = lookupEmailVerified(refreshed.idToken)
+        val updated = pending.copy(
+            idToken = refreshed.idToken,
+            refreshToken = refreshed.refreshToken.ifBlank { pending.refreshToken },
+            emailVerified = verified
+        )
         pendingVerificationSession = updated
         updated
     }
 
-    private fun refreshIdToken(refreshToken: String): String {
+    suspend fun restoreSessionFromRefreshToken(
+        uid: String,
+        email: String,
+        refreshToken: String
+    ): AuthSession? = withContext(Dispatchers.IO) {
+        if (uid.isBlank() || refreshToken.isBlank() || email.isBlank()) return@withContext null
+        val refreshed = refreshIdToken(refreshToken)
+        if (refreshed.userId.isNotBlank() && refreshed.userId != uid) {
+            return@withContext null
+        }
+        val verified = lookupEmailVerified(refreshed.idToken)
+        if (!verified) return@withContext null
+        val session = AuthSession(
+            uid = uid,
+            idToken = refreshed.idToken,
+            email = email.trim().lowercase(),
+            refreshToken = refreshed.refreshToken.ifBlank { refreshToken },
+            emailVerified = true
+        )
+        currentSession = session
+        session
+    }
+
+    private fun refreshIdToken(refreshToken: String): RefreshedTokenResult {
         val key = apiKey()
         val url = "https://securetoken.googleapis.com/v1/token?key=$key"
         val formBody = gson.toJson(
@@ -187,8 +230,11 @@ object FirebaseRestClient {
                 val errMsg = json.getAsJsonObject("error")?.get("message")?.asString ?: "TOKEN_REFRESH_FAILED"
                 throw AuthException(errMsg, mapAuthError(errMsg))
             }
-            return json.get("id_token")?.asString
+            val newIdToken = json.get("id_token")?.asString
                 ?: throw AuthException("TOKEN_REFRESH_FAILED", "Unable to refresh session token.")
+            val newRefreshToken = json.get("refresh_token")?.asString ?: refreshToken
+            val userId = json.get("user_id")?.asString ?: ""
+            return RefreshedTokenResult(newIdToken, newRefreshToken, userId)
         }
     }
 
@@ -314,6 +360,42 @@ object FirebaseRestClient {
                     throw Exception(extractFirestoreError(raw, "Firestore read failed ($code)"))
                 } else if (raw.isBlank()) null
                 else JsonParser.parseString(raw).asJsonObject
+            }
+        )
+    }
+
+    /**
+     * Atomically creates a Firestore document only if it does not already exist
+     * (`currentDocument.exists=false`), preventing duplicate or accidental overwrites.
+     * Returns true if created, false if the document already existed (HTTP 409).
+     */
+    suspend fun createDocumentIfAbsent(
+        collection: String,
+        docId: String,
+        fields: Map<String, Any?>
+    ): Boolean = withContext(Dispatchers.IO) {
+        val urlBuilder = firestoreBaseUrl()
+            .addPathSegment(collection)
+            .addPathSegment(docId)
+            .addQueryParameter("currentDocument.exists", "false")
+            .addQueryParameter("key", apiKey())
+        val url = urlBuilder.build()
+        val payloadStr = JsonObject().apply { add("fields", encodeFields(fields)) }.toString()
+
+        executeFirestore(
+            buildRequest = { includeAuth ->
+                Request.Builder()
+                    .url(url)
+                    .patch(payloadStr.toRequestBody(jsonMediaType))
+                    .withAuthHeader(includeAuth)
+                    .build()
+            },
+            handleResponse = { code, raw ->
+                when {
+                    code == 409 -> false
+                    code in 200..299 -> true
+                    else -> throw IOException(extractFirestoreError(raw, "Firestore write failed ($code)"))
+                }
             }
         )
     }
@@ -490,6 +572,17 @@ object FirebaseRestClient {
             return intEl.asString.toDoubleOrNull()
         }
         return null
+    }
+
+    fun getBoolean(fields: JsonObject, key: String): Boolean? {
+        val fieldEl = fields.get(key)
+        if (fieldEl == null || !fieldEl.isJsonObject) return null
+        val boolEl = fieldEl.asJsonObject.get("booleanValue")
+        return if (boolEl != null && boolEl.isJsonPrimitive) {
+            runCatching { boolEl.asBoolean }.getOrNull()
+        } else {
+            null
+        }
     }
 
     private fun extractFirestoreError(raw: String, fallback: String): String {

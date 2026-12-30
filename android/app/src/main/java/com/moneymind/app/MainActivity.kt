@@ -21,6 +21,8 @@ import com.moneymind.app.ui.components.*
 import com.moneymind.app.ui.screens.*
 import com.moneymind.app.ui.theme.*
 import com.moneymind.app.utils.CurrencyManager
+import com.moneymind.app.utils.TransactionFilterUtils
+import com.moneymind.app.workers.RecurringTransactionWorker
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -33,6 +35,7 @@ class MainActivity : ComponentActivity() {
         NotificationHelper.loadHistory(this)
         CurrencyManager.load(this)
         RetrofitClient.load(this)
+        RecurringTransactionWorker.schedulePeriodic(this)
 
         setContent {
             MoneyMindTheme {
@@ -53,12 +56,20 @@ class MainActivity : ComponentActivity() {
                 }
 
                 var showAddTxDialog        by remember { mutableStateOf(false) }
+                var editingTransaction     by remember { mutableStateOf<TransactionItem?>(null) }
+                var isEditingTxSaving      by remember { mutableStateOf(false) }
+                var editTxError            by remember { mutableStateOf<String?>(null) }
                 var showImportTxDialog     by remember { mutableStateOf(false) }
                 var showManageBudgetDialog by remember { mutableStateOf(false) }
                 var budgetSection          by remember { mutableStateOf(0) }
+                var selectedMonth          by remember { mutableStateOf(TransactionFilterUtils.currentMonthPrefix()) }
                 var showAddEditSavingsDialog by remember { mutableStateOf(false) }
                 var editingSavingsRecord   by remember { mutableStateOf<SavingsRecord?>(null) }
                 var showSavingsGoalDialog  by remember { mutableStateOf(false) }
+                var showAddEditRecurringDialog by remember { mutableStateOf(false) }
+                var editingRecurring       by remember { mutableStateOf<RecurringTransaction?>(null) }
+                var isRecurringSaving      by remember { mutableStateOf(false) }
+                var recurringError         by remember { mutableStateOf<String?>(null) }
                 var isAiChatLoading        by remember { mutableStateOf(false) }
                 var aiChatError            by remember { mutableStateOf<String?>(null) }
                 var showLogoutConfirmDialog by remember { mutableStateOf(false) }
@@ -138,6 +149,13 @@ class MainActivity : ComponentActivity() {
                         AuthScreen(
                             onAuthSuccess = { user ->
                                 currentUser = user
+                                com.moneymind.app.data.firebase.FirebaseRestClient.currentSession?.let { sess ->
+                                    com.moneymind.app.data.firebase.SecureSessionStore.save(
+                                        this@MainActivity, sess.uid, sess.email, sess.refreshToken
+                                    )
+                                }
+                                RecurringTransactionWorker.schedulePeriodic(this@MainActivity)
+                                RecurringTransactionWorker.triggerImmediate(this@MainActivity)
                                 refreshData(user)
                                 loadProfilePicture(user)
                                 setupNotificationsAndFcm(user)
@@ -178,6 +196,16 @@ class MainActivity : ComponentActivity() {
                                         callback(result.getOrNull(), null)
                                     } else {
                                         callback(null, result.exceptionOrNull()?.message ?: "Email not verified yet.")
+                                    }
+                                }
+                            },
+                            onForgotPasswordClick = { resetEmail, callback ->
+                                coroutineScope.launch {
+                                    val result = FirebaseRepository.sendPasswordResetEmail(resetEmail)
+                                    if (result.isSuccess) {
+                                        callback(true, result.getOrNull() ?: "Password reset link sent.")
+                                    } else {
+                                        callback(false, result.exceptionOrNull()?.message ?: "Failed to send reset email.")
                                     }
                                 }
                             }
@@ -226,6 +254,12 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onAlertsClick = { currentTab = NavigationTab.ALERTS },
                                             onCurrencyClick = { showCurrencyDialog = true },
+                                            selectedMonth = selectedMonth,
+                                            onMonthChange = { selectedMonth = it },
+                                            onEditTransaction = { tx ->
+                                                editTxError = null
+                                                editingTransaction = tx
+                                            },
                                             onDeleteTransaction = { txId ->
                                                 coroutineScope.launch {
                                                     FirebaseRepository.deleteTransaction(currentUser!!.email, txId)
@@ -239,7 +273,11 @@ class MainActivity : ComponentActivity() {
 
                                     // ── Analysis ────────────────────────────────
                                     NavigationTab.ANALYSIS -> {
-                                        AnalysisScreen(summary = summaryData)
+                                        AnalysisScreen(
+                                            summary = summaryData,
+                                            selectedMonth = selectedMonth,
+                                            onMonthChange = { selectedMonth = it }
+                                        )
                                     }
 
                                     // ── Budget & Savings ─────────────────────────
@@ -275,7 +313,32 @@ class MainActivity : ComponentActivity() {
                                                     refreshData(user)
                                                 }
                                             },
-                                            onSetSavingsGoalClick = { showSavingsGoalDialog = true }
+                                            onSetSavingsGoalClick = { showSavingsGoalDialog = true },
+                                            recurringTransactions = summaryData?.recurringTransactions ?: emptyList(),
+                                            onAddRecurringClick = {
+                                                editingRecurring = null
+                                                recurringError = null
+                                                showAddEditRecurringDialog = true
+                                            },
+                                            onEditRecurringClick = { rec ->
+                                                editingRecurring = rec
+                                                recurringError = null
+                                                showAddEditRecurringDialog = true
+                                            },
+                                            onToggleRecurringActive = { rec ->
+                                                coroutineScope.launch {
+                                                    val user = currentUser ?: return@launch
+                                                    FirebaseRepository.toggleRecurringTransactionActive(rec.id, !rec.isActive)
+                                                    refreshData(user)
+                                                }
+                                            },
+                                            onDeleteRecurring = { recId ->
+                                                coroutineScope.launch {
+                                                    val user = currentUser ?: return@launch
+                                                    FirebaseRepository.deleteRecurringTransaction(recId)
+                                                    refreshData(user)
+                                                }
+                                            }
                                         )
                                     }
 
@@ -380,6 +443,8 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onAccountDeleted = {
                                                 NotificationHelper.setLoggedInEmail(this@MainActivity, null)
+                                                com.moneymind.app.data.firebase.SecureSessionStore.clear(this@MainActivity)
+                                                RecurringTransactionWorker.cancelAll(this@MainActivity)
                                                 FirebaseRepository.logout()
                                                 currentUser = null
                                                 summaryData = null
@@ -409,6 +474,92 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                        }
+
+                        if (showAddEditRecurringDialog) {
+                            AddEditRecurringDialog(
+                                existing = editingRecurring,
+                                isSaving = isRecurringSaving,
+                                errorMessage = recurringError,
+                                onDismiss = {
+                                    showAddEditRecurringDialog = false
+                                    editingRecurring = null
+                                    recurringError = null
+                                },
+                                onConfirm = { rTitle, rAmount, rType, rCategory, rFreq, rStart, rEnd, rActive ->
+                                    val user = currentUser ?: return@AddEditRecurringDialog
+                                    isRecurringSaving = true
+                                    recurringError = null
+                                    coroutineScope.launch {
+                                        val res = FirebaseRepository.saveOrUpdateRecurringTransaction(
+                                            existingId = editingRecurring?.id,
+                                            userEmail = user.email,
+                                            title = rTitle,
+                                            amount = rAmount,
+                                            type = rType,
+                                            category = rCategory,
+                                            frequency = rFreq,
+                                            startDate = rStart,
+                                            endDate = rEnd,
+                                            isActive = rActive
+                                        )
+                                        isRecurringSaving = false
+                                        if (res.isSuccess) {
+                                            showAddEditRecurringDialog = false
+                                            editingRecurring = null
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Recurring schedule saved.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            refreshData(user)
+                                        } else {
+                                            recurringError = res.exceptionOrNull()?.message ?: "Failed to save recurring schedule."
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
+                        if (editingTransaction != null) {
+                            val targetTx = editingTransaction!!
+                            EditTransactionDialog(
+                                transaction = targetTx,
+                                isSaving = isEditingTxSaving,
+                                errorMessage = editTxError,
+                                onDismiss = {
+                                    editingTransaction = null
+                                    editTxError = null
+                                },
+                                onConfirm = { newTitle, newAmount, newType, newCategory, newDate ->
+                                    val user = currentUser ?: return@EditTransactionDialog
+                                    isEditingTxSaving = true
+                                    editTxError = null
+                                    coroutineScope.launch {
+                                        val res = FirebaseRepository.updateTransaction(
+                                            userEmail = user.email,
+                                            txId = targetTx.id,
+                                            title = newTitle,
+                                            amount = newAmount,
+                                            type = newType,
+                                            category = newCategory,
+                                            date = newDate
+                                        )
+                                        isEditingTxSaving = false
+                                        if (res.isSuccess) {
+                                            editingTransaction = null
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                "Transaction updated.",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                            refreshData(user)
+                                        } else {
+                                            editTxError = res.exceptionOrNull()?.message ?: "Failed to update transaction."
+                                        }
+                                    }
+                                }
+                            )
                         }
 
                         // ── Global Dialogs ───────────────────────────────────────
@@ -649,6 +800,8 @@ class MainActivity : ComponentActivity() {
                                         onClick = {
                                             showLogoutConfirmDialog = false
                                             NotificationHelper.setLoggedInEmail(this@MainActivity, null)
+                                            com.moneymind.app.data.firebase.SecureSessionStore.clear(this@MainActivity)
+                                            RecurringTransactionWorker.cancelAll(this@MainActivity)
                                             FirebaseRepository.logout()
                                             currentUser = null
                                             summaryData = null

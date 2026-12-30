@@ -43,5 +43,13 @@ service cloud.firestore {
       allow update: if isVerifiedOwnerEmail(resource.data.user_email)
         && isVerifiedOwnerEmail(request.resource.data.user_email);
     }
+
+    // Recurring transaction templates belong strictly to the authenticated & verified user's email
+    match /recurring_transactions/{recId} {
+      allow read, delete: if isVerifiedOwnerEmail(resource.data.user_email);
+      allow create: if isVerifiedOwnerEmail(request.resource.data.user_email);
+      allow update: if isVerifiedOwnerEmail(resource.data.user_email)
+        && isVerifiedOwnerEmail(request.resource.data.user_email);
+    }
   }
 }
