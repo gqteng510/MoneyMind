@@ -362,14 +362,84 @@ class FinancialAdvisorAgent:
         alias_map = {
             "food": "Food & Dining",
             "dining": "Food & Dining",
+            "lunch": "Food & Dining",
+            "dinner": "Food & Dining",
+            "breakfast": "Food & Dining",
+            "meal": "Food & Dining",
+            "meals": "Food & Dining",
+            "coffee": "Food & Dining",
+            "cafe": "Food & Dining",
+            "restaurant": "Food & Dining",
+            "eat": "Food & Dining",
+            "eating": "Food & Dining",
+            "snack": "Food & Dining",
+            "groceries": "Food & Dining",
+            "grocery": "Food & Dining",
             "transport": "Transportation",
+            "transportation": "Transportation",
             "petrol": "Transportation",
+            "fuel": "Transportation",
+            "gas": "Transportation",
+            "grab": "Transportation",
+            "parking": "Transportation",
+            "toll": "Transportation",
+            "bus": "Transportation",
+            "train": "Transportation",
+            "mrt": "Transportation",
+            "lrt": "Transportation",
             "bills": "Bills & Utilities",
+            "bill": "Bills & Utilities",
             "utilities": "Bills & Utilities",
+            "utility": "Bills & Utilities",
+            "electricity": "Bills & Utilities",
+            "electric": "Bills & Utilities",
+            "tnb": "Bills & Utilities",
+            "water": "Bills & Utilities",
+            "internet": "Bills & Utilities",
+            "unifi": "Bills & Utilities",
+            "wifi": "Bills & Utilities",
+            "telco": "Bills & Utilities",
             "housing": "Housing",
             "rent": "Housing",
+            "rental": "Housing",
+            "mortgage": "Housing",
+            "hostel": "Housing",
+            "apartment": "Housing",
             "shopping": "Shopping",
+            "clothes": "Shopping",
+            "clothing": "Shopping",
+            "shoes": "Shopping",
+            "shopee": "Shopping",
+            "lazada": "Shopping",
+            "mall": "Shopping",
             "entertainment": "Entertainment",
+            "movie": "Entertainment",
+            "movies": "Entertainment",
+            "cinema": "Entertainment",
+            "netflix": "Entertainment",
+            "spotify": "Entertainment",
+            "game": "Entertainment",
+            "games": "Entertainment",
+            "gaming": "Entertainment",
+            "streaming": "Entertainment",
+            "education": "Education",
+            "educational": "Education",
+            "tuition": "Education",
+            "school": "Education",
+            "college": "Education",
+            "university": "Education",
+            "course": "Education",
+            "textbook": "Education",
+            "study": "Education",
+            "healthcare": "Healthcare",
+            "health care": "Healthcare",
+            "medical": "Healthcare",
+            "doctor": "Healthcare",
+            "clinic": "Healthcare",
+            "hospital": "Healthcare",
+            "medicine": "Healthcare",
+            "pharmacy": "Healthcare",
+            "dental": "Healthcare",
         }
         for cat in known_cats:
             if cat.lower() in q_low:
@@ -379,7 +449,7 @@ class FinancialAdvisorAgent:
                 return target
 
         # 2. Pronoun / follow-up reference resolved from recent conversation history
-        if any(p in q_low for p in ["it", "that category", "those expenses", "that one", "how can i reduce", "cut it"]):
+        if any(p in q_low for p in ["it", "that category", "those expenses", "that one", "how can i reduce", "cut it", "spend on it"]):
             for msg in reversed(history):
                 text_low = str(msg.get("text", "")).lower()
                 for cat in known_cats:
@@ -391,41 +461,84 @@ class FinancialAdvisorAgent:
         return None
 
     def _detect_intent(self, q: str, context_cat: Optional[str]) -> str:
-        if any(w in q for w in ["hello", "hi ", "hey"]) or q in ("hi", "hello", "hey"):
+        if any(w in q for w in ["hello", "hi ", "hey", "good morning", "good afternoon", "good evening"]) or q in ("hi", "hello", "hey"):
             return "greeting"
-        if any(w in q for w in ["afford", "can i buy", "purchase"]):
+        if any(w in q for w in ["thank you", "thanks", "thank u", "thx", "appreciate"]):
+            return "thanks"
+        if any(p in q for p in ["what can you do", "how do you work", "help me with", "who are you"]) or q == "help":
+            return "help"
+        if any(w in q for w in ["afford", "can i buy", "should i buy", "can i spend", "purchase"]):
             return "affordability"
 
         # Advisory intents take priority over generic data keywords like "health" or "save"
-        if any(p in q for p in ["improve my savings", "savings behaviour", "savings behavior", "how can i save", "save more"]):
+        if any(p in q for p in [
+            "improve my savings", "savings behaviour", "savings behavior", "how can i save", "save more",
+            "save money", "increase savings", "increase my savings", "build savings", "grow my savings",
+            "saving strategy", "saving tips", "savings tips", "savings plan", "emergency fund",
+            "how much should i save", "saving habit", "savings habit"
+        ]):
             return "save_more_advice"
-        if any(p in q for p in ["improvement plan", "action plan", "focus on first", "focus on next month", "what should i focus"]):
+        if any(p in q for p in [
+            "improvement plan", "action plan", "focus on first", "focus on next month", "what should i focus",
+            "how can i improve", "improve my financial health", "improve my finances", "improve my budget",
+            "financial plan", "what should i do", "what can i do", "manage my money", "fix my finances",
+            "recommend", "suggestion", "suggestions", "advice", "tip", "tips", "what should i improve",
+            "next month"
+        ]):
             return "action_plan"
-        if any(p in q for p in ["how can i improve", "improve my financial health", "improve my finances"]):
-            return "action_plan"
-        if any(p in q for p in ["biggest problem", "problems with my", "what is wrong", "why is my score low", "why is my financial health score low", "why is my financial health low"]):
+        if any(p in q for p in [
+            "biggest problem", "problems with my", "problem with", "what is wrong", "what's wrong", "whats wrong",
+            "why is my score low", "why is my financial health score low", "why is my financial health low",
+            "why is my score", "score so low", "low score", "bad habit", "bad habits",
+            "spending habit", "spending habits", "weakness", "weaknesses", "mistake", "mistakes",
+            "doing wrong", "issues with"
+        ]):
             return "diagnose_problems"
-        if any(p in q for p in ["overspend", "overspending", "reduce", "cut down", "cut back", "lower my"]):
+        if any(p in q for p in [
+            "overspend", "overspending", "reduce", "cut down", "cut back", "cut my", "lower my",
+            "spend less", "spending too much", "spend too much", "control my spending", "control spending",
+            "trim", "minimize", "minimise", "curb", "stop spending", "wasting money", "unnecessary"
+        ]):
             return "reduce_expenses_advice"
-        if any(p in q for p in ["recommend", "suggestion", "suggestions", "advice", "tip", "tips", "what should i improve"]):
-            return "action_plan"
 
         # Informational & analytical intents
-        if context_cat and any(w in q for w in ["left", "remaining", "budget", "spend", "spent", "how much"]):
+        if any(w in q for w in ["unusual", "anomaly", "anomalies", "strange", "weird", "spike", "outlier"]):
+            return "anomaly_check"
+        if context_cat and any(w in q for w in [
+            "left", "remaining", "budget", "spend", "spent", "how much", "total",
+            "cost", "expense", "expenses", "status", "limit", "over", "exceeded", "check"
+        ]):
             return "category_status"
-        if any(w in q for w in ["compare", "last month", "previous month", "trend"]):
+        if any(w in q for w in [
+            "compare", "last month", "previous month", "trend", "month over month", "mom",
+            "vs last month", "versus last month", "than last month", "difference", "increased", "decreased"
+        ]):
             return "comparison"
-        if any(w in q for w in ["most", "highest", "top category", "biggest expense", "why are my expenses", "so high"]):
+        if any(w in q for w in [
+            "most", "highest", "top category", "top spending", "biggest expense", "largest expense",
+            "why are my expenses", "so high", "where does my money go", "where did my money go",
+            "spending breakdown", "breakdown", "spent the most", "main expense"
+        ]):
             return "top_spending"
-        if any(w in q for w in ["forecast", "predict", "end of month", "projection", "how much will i spend"]):
+        if any(w in q for w in [
+            "forecast", "predict", "end of month", "month-end", "month end", "projection",
+            "how much will i spend", "estimate", "estimated", "rest of the month", "daily average", "per day"
+        ]):
             return "forecast"
-        if any(w in q for w in ["budget", "exceeded", "limit", "limits", "within my budget"]):
+        if any(w in q for w in [
+            "budget", "budgets", "exceeded", "over budget", "limit", "limits",
+            "within my budget", "cap", "caps"
+        ]):
             return "budget_status"
-        if any(w in q for w in ["save", "saving", "savings", "goal", "target"]):
+        if any(w in q for w in ["save", "saved", "saving", "savings", "goal", "target", "progress"]):
             return "savings_status"
-        if any(w in q for w in ["score", "health", "rating"]):
+        if any(w in q for w in ["score", "health", "rating", "how am i doing", "grade", "performance"]):
             return "health_score_info"
-        if any(w in q for w in ["spend", "spent", "balance", "income", "expense", "summary", "how much"]):
+        if any(w in q for w in [
+            "spend", "spent", "balance", "income", "earn", "earned", "salary",
+            "expense", "expenses", "summary", "overview", "cashflow", "cash flow",
+            "how much", "total", "remaining", "left", "recap"
+        ]):
             return "spending_overview"
         return "fallback"
 
@@ -604,13 +717,39 @@ class FinancialAdvisorAgent:
                 f"or how to improve your finances next month."
             )
 
+        if intent == "thanks":
+            return (
+                f"You're welcome, {user_name}! Let me know anytime if you want to review your budgets, "
+                f"spending trends, or savings plan."
+            )
+
+        if intent == "help":
+            return (
+                "I can analyze your real MoneyMind transactions, budgets, and savings to help you:\n"
+                "- Build an action plan to improve your financial health\n"
+                "- Spot overspending, budget overruns, and unusual expenses\n"
+                "- Compare this month's spending with last month\n"
+                "- Forecast month-end spending and check affordability\n"
+                "- Suggest realistic savings targets and category cuts"
+            )
+
         # Insufficient data guard for advisory/analytical requests
-        if not shared["has_transactions"] and not has_sav and intent not in ("greeting", "fallback"):
+        if not shared["has_transactions"] and not has_sav and intent not in ("greeting", "thanks", "help", "fallback"):
             return (
                 "I do not have enough transaction or savings records yet to give personalized numbers. "
                 "Once you add or import your income, expenses, and savings, I can analyze your habits and build a tailored plan. "
                 "For a strong start, try setting one monthly spending budget and a realistic savings target in Budget -> Savings."
             )
+
+        if intent == "anomaly_check":
+            anomalies = shared.get("anomalies", [])
+            if not anomalies:
+                return "No unusual spending spikes were detected in your recent transactions. Your expense pattern looks steady."
+            lines = [
+                f"- {a.get('category', 'General')}: {_fmt(float(a.get('amount', 0.0)), cur)} on {a.get('date', 'N/A')} ({a.get('reason', 'Unusually high expense')})"
+                for a in anomalies[:3]
+            ]
+            return "I spotted the following unusual expense(s) in your records:\n\n" + "\n".join(lines)
 
         if intent == "action_plan":
             findings = self._build_problem_findings(shared, health_score, cur)

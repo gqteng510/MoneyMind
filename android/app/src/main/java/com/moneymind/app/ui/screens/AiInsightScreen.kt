@@ -52,7 +52,10 @@ fun AiInsightScreen(
         "What are the biggest problems with my spending habits?",
         "How can I save more money?",
         "Which category do I spend the most on?",
-        "Am I still within my budget?"
+        "Am I still within my budget?",
+        "Compare my spending with last month",
+        "Are there any unusual expenses?",
+        "How much will I spend by month-end?"
     )
 
     LaunchedEffect(chatMessages.size, isLoadingReply) {
